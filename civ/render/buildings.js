@@ -434,20 +434,23 @@ function temple(m, o) {
 
 function ziggurat(m, o) {
   const { W, D } = o;
-  const steps = 3 + (W >= 5 * CELL ? 1 : 0);
+  const steps = W >= 5 * CELL ? 4 : W >= 3 * CELL ? 3 : 2;
   const mm = mat('mudbrick');
   let x0 = 1;
   let y0 = 2;
   let x1 = W - 1;
   let y1 = D - 1;
   let z = 0;
+  const ix = (W - 2) * 0.13;
+  const iy = (D - 3) * 0.12;
+  const sh = W >= 3 * CELL ? 4 : 3;
   for (let k = 0; k < steps; k++) {
-    m.box(x0, y0, z, x1, y1, z + 4, mm, { top: mat('adobe'), south: k === 0 ? facade({ band: [3] }) : null });
-    z += 4;
-    x0 += 2.5;
-    x1 -= 2.5;
-    y0 += 2;
-    y1 -= 2.5;
+    m.box(x0, y0, z, x1, y1, z + sh, mm, { top: mat('adobe'), south: k === 0 ? facade({ band: [sh - 1] }) : null });
+    z += sh;
+    x0 += ix;
+    x1 -= ix;
+    y0 += iy;
+    y1 -= iy * 1.2;
   }
   m.box(x0, y0, z, x1, y1, z + 4, mat('whitewash'), { top: false, south: facade({ door: true, doorW: 2, doorH: 3, doorColor: '#3a5a8a' }) });
   m.flat(x0, y0, x1, y1, z + 4, mat('gravel'), { parapet: 0.6, parapetMat: mat('whitewash') });
@@ -640,8 +643,28 @@ function villaPalace(m, o) {
   flag(m, x0 + 2, y0 + 1, h + 4, 6, color);
 }
 
+/** A small castle for a cramped site: a keep with two round towers. */
+function smallCastle(m, o) {
+  const { W, D, color, climate } = o;
+  const wm = mat(climate === 'cold' ? 'ashlar' : climate === 'arid' ? 'ashlarWarm' : 'rubble');
+  const roof = mat(climate === 'cold' ? 'slateDark' : climate === 'arid' ? 'clay' : 'slate');
+  const x0 = 2;
+  const x1 = W - 2;
+  const y0 = 3;
+  const y1 = D - 1;
+  const kh = 10 + (W > 2 * CELL ? 3 : 0);
+  m.box(x0, y0, 0, x1, y1, kh, wm, { top: mat('stone'), south: facade({ door: true, doorW: 2, doorH: 4, arch: true, floors: 2, floorH: 4, z0: 3, winW: 1, winH: 2, bay: 4, doorColor: '#3a2a1e' }) });
+  battlements(m, x0, y0, x1, y1, kh, climate === 'cold' ? 'ashlar' : 'rubble', 1.5);
+  for (const tx of [x0, x1]) {
+    m.cyl(tx, y1 - 1.5, 2, 0, kh + 3, wm, { seg: 10 });
+    m.cone(tx, y1 - 1.5, 2.5, kh + 3, 4, roof, { seg: 10 });
+  }
+  flag(m, (x0 + x1) / 2, (y0 + y1) / 2, kh, 6, color);
+}
+
 function castle(m, o) {
   const { W, D, color, climate } = o;
+  if (W < 6 * CELL || D < 5 * CELL) return smallCastle(m, o);
   const wm = mat(climate === 'cold' ? 'ashlar' : climate === 'arid' ? 'ashlarWarm' : 'rubble');
   const roof = mat(climate === 'cold' ? 'slateDark' : climate === 'arid' ? 'clay' : 'slate');
   const x0 = 1;
@@ -887,7 +910,7 @@ function apartment(m, o) {
 
 function office(m, o) {
   const { W, D, rnd } = o;
-  const floors = 10 + Math.floor(rnd() * 14);
+  const floors = Math.min(10 + Math.floor(rnd() * 14), 4 + Math.round(W / 2));
   const h = floors * 4;
   const glass = rnd() < 0.6;
   const wm = glass ? mat('glasswall', pick(rnd, ['#6f8fa5', '#7a9a8a', '#8a95a8'])) : mat('concrete');
@@ -916,8 +939,9 @@ function amphitheater(m, o) {
   const r = Math.min(W, D) / 2 - 1;
   m.cyl(cx, cy, r, 0, 10, st, { seg: 28, deco: facade({ floors: 2, floorH: 4.5, z0: 0.5, winW: 1, winH: 3, bay: 3, arch: true }) });
   // Seating: rings stepping down to the arena.
-  for (let k = 0; k < 4; k++) m.cyl(cx, cy, r - 1 - k * 1.6, 0, 9.5 - k * 2, mat('marble'), { seg: 28, top: mat('marble') });
-  m.cyl(cx, cy, r - 7.5, 0, 0.6, mat('earth'), { seg: 24, top: { ramp: rampOf('#d8c08a') } });
+  const step = Math.max(0.8, (r - 3) / 5);
+  for (let k = 0; k < 4; k++) m.cyl(cx, cy, r - 1 - k * step, 0, 9.5 - k * 2, mat('marble'), { seg: 28, top: mat('marble') });
+  m.cyl(cx, cy, Math.max(1.5, r - 1 - 4 * step), 0, 0.6, mat('earth'), { seg: 24, top: { ramp: rampOf('#d8c08a') } });
 }
 
 function monument(m, o) {
@@ -961,6 +985,54 @@ function well(m, o) {
   m.pole(cx - 2, cy - 0.5, 1, 5, mat('beam'));
   m.pole(cx + 1, cy - 0.5, 1, 5, mat('beam'));
   m.gable(cx - 2.5, cy - 1.5, cx + 2.5, cy + 0.5, 5, 1.2, 'x', mat('shingle'), { over: 0.2 });
+}
+
+/** Barracks: a long hall with a yard and a flag. */
+function barracks(m, o) {
+  const { W, D, era, climate, color } = o;
+  const wm = era >= 6 ? mat('brick') : era >= 3 ? mat(climate === 'arid' ? 'adobe' : 'ashlar') : mat(climate === 'cold' ? 'logs' : 'wattle');
+  const roof = era >= 6 ? mat('slate') : era >= 3 ? mat(climate === 'cold' ? 'shingle' : 'clay') : mat('thatch');
+  m.box(1, 2, 0, W - 1, D - 2, 5, wm, { top: false, south: facade({ door: true, doorW: 2, doorH: 4, floors: 1, floorH: 4, z0: 0, winW: 1, winH: 2, bay: 3 }) });
+  m.gable(1, 2, W - 1, D - 2, 5, (D - 4) / 2 * 0.7, 'x', roof, { over: 0.6, gable: wm });
+  flag(m, W - 2, D - 1, 0, 9, color);
+  if (W >= 2 * CELL) m.pole(2.5, D - 1.2, 0, 3, mat('woodLight')); // training post
+}
+
+/** A bank or treasury: a stone front with columns. */
+function bank(m, o) {
+  const { W, D, era } = o;
+  const st = era >= 6 ? mat('ashlar') : mat('marble');
+  m.box(1, 2, 0, W - 1, D - 1, 1, st);
+  m.box(1.5, 2.5, 1, W - 1.5, D - 2.5, 9, st, { top: false, south: facade({ door: true, doorW: 2, doorH: 4, arch: true, floors: 2, floorH: 4, z0: 0, winW: 1, winH: 2, bay: 3 }) });
+  colonnade(m, 1.5, W - 1.5, D - 1.6, 1, 8, Math.max(2, Math.round((W - 3) / 3)));
+  m.box(1, 2, 8, W - 1, D - 1, 9.5, st, { top: false });
+  m.gable(1, 2, W - 1, D - 1, 9.5, (W - 2) / 2 * 0.35, 'y', mat('lead'), { over: 0.3, gable: st, edge: st });
+}
+
+/** A lumber camp: a sawpit hut and stacked logs in a clearing. */
+function lumbercamp(m, o) {
+  const { W, D, era } = o;
+  const wm = era >= 6 ? mat('planks') : mat('logs');
+  m.box(1, 2, 0, W * 0.55, D - 2, 4, wm, { top: false, south: facade({ door: true, doorW: 2, doorH: 3, doorColor: '#4a3020' }) });
+  m.gable(1, 2, W * 0.55, D - 2, 4, 2, 'x', mat(era >= 6 ? 'metal' : 'shingle'), { over: 0.5, gable: wm });
+  for (let k = 0; k < 3; k++) m.cyl(W * 0.7 + (k % 2) * 1.5, D - 2 - k * 0.2, 0.9, k > 1 ? 1.6 : 0, k > 1 ? 3.2 : 1.6, mat('logs'), { top: mat('woodLight'), seg: 8, part: 'detail' });
+  m.box(W * 0.62, D - 3.2, 0, W - 0.5, D - 1.5, 1.6, mat('logs'), { top: mat('woodLight'), part: 'detail' });
+}
+
+/** A mine: a timbered entrance in the hillside with a cart of ore. */
+function mineEntrance(m, o) {
+  const { W, D, era } = o;
+  const rock = mat('rubble');
+  m.box(1, 2, 0, W - 1, D - 3, 5, rock, { top: mat('rubble') });
+  m.hip(1, 2, W - 1, D - 3, 5, 2.5, mat('rubble'), { over: 0 });
+  const cx = W / 2;
+  // Timber frame round a dark mouth.
+  m.quad([cx - 1.5, D - 2.95, 0], [cx + 1.5, D - 2.95, 0], [cx + 1.5, D - 2.95, 3.5], [cx - 1.5, D - 2.95, 3.5], { ramp: rampOf('#2b2024') }, { n: [0, 1, 0], part: 'detail', bias: 0.3 });
+  m.box(cx - 2.2, D - 3, 0, cx - 1.4, D - 2.4, 4.2, mat('beam'), { part: 'detail' });
+  m.box(cx + 1.4, D - 3, 0, cx + 2.2, D - 2.4, 4.2, mat('beam'), { part: 'detail' });
+  m.box(cx - 2.2, D - 3, 3.6, cx + 2.2, D - 2.4, 4.4, mat('beam'), { part: 'detail' });
+  // Cart and rails.
+  m.box(W - 4, D - 1.8, 0.6, W - 1.5, D - 0.6, 2, mat(era >= 6 ? 'iron' : 'wood'), { top: mat('stone'), part: 'detail' });
 }
 
 // ---------------------------------------------------------------------------
@@ -1125,6 +1197,10 @@ export const KINDS = {
   wall: wallPiece,
   tower: wallTower,
   gate,
+  barracks,
+  bank,
+  lumbercamp,
+  mine: mineEntrance,
 };
 
 /** Footprints (cells) a kind may take, smallest first. */
@@ -1152,4 +1228,8 @@ export const SIZES = {
   wall: [[1, 1]],
   tower: [[1, 1], [2, 2]],
   gate: [[1, 1]],
+  barracks: [[2, 1], [2, 2]],
+  bank: [[2, 2]],
+  lumbercamp: [[2, 2]],
+  mine: [[2, 2]],
 };
