@@ -176,7 +176,7 @@ export function makeMap({ seed = 1, size = 'medium', players = 4, landFraction =
       if (got >= 2) break;
       const d = dist(i, s);
       if (d < 3 || d > 7) continue;
-      if (taken.some((t) => dist(t, i) < 3)) continue;
+      if (taken.some((t) => dist(t, i) < 4)) continue;
       villages.push(i);
       taken.push(i);
       got++;
@@ -186,7 +186,7 @@ export function makeMap({ seed = 1, size = 'medium', players = 4, landFraction =
   const shuffled = rng.shuffle(pool.slice(0, Math.floor(pool.length * 0.7)));
   for (const i of shuffled) {
     if (villages.length >= want) break;
-    if (taken.some((t) => dist(t, i) < (starts.includes(t) ? 4 : 3))) continue;
+    if (taken.some((t) => dist(t, i) < 5)) continue;
     villages.push(i);
     taken.push(i);
   }

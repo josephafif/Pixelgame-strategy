@@ -19,7 +19,7 @@ const CROPS_BY_CLIMATE = [
 ];
 
 /** Where each city building stands and how large it is (cells). */
-const LANDMARK = {
+export const LANDMARK = {
   temple: ['temple', 2, 2],
   granary: ['granary', 2, 1],
   barracks: ['barracks', 2, 1],
@@ -36,7 +36,7 @@ const LANDMARK = {
   exchange: ['office', 1, 1],
 };
 
-const WONDER_ART = {
+export const WONDER_ART = {
   stones: ['temple', 2, 2, 0],
   ziggurat: ['temple', 2, 2, 1],
   colossus: ['monument', 2, 2, 3],
@@ -90,6 +90,7 @@ export class Towns {
     this.urbanOf = new Int32Array(W * H).fill(0); // city id whose town covers a tile
     this.climate = new Uint8Array(W * H);
     for (let i = 0; i < W * H; i++) this.climate[i] = climateOf(game.world, i);
+    game.world.climate = this.climate; // the chunk painter reads it too
     this.ver = 0;
   }
 
@@ -206,7 +207,10 @@ export class Towns {
       if (!L.built.has(`w:${w}`)) L.built.set(`w:${w}`, g.turn);
     }
     const big = marks.filter((m) => m.art[2] === 2 && m.art[1] === 2).length;
-    const want = c.village ? 1 : 1 + Math.floor(c.size * 0.6) + big;
+    // Room for its people and its great buildings, but the land round the
+    // town stays open: a town never sprawls past ten tiles.
+    const homes = Math.ceil(c.size * 0.45);
+    const want = c.village ? 1 : Math.min(10, 1 + homes + Math.min(big, 6));
     // Town tiles: the city's own, then the nearest free land round it.
     const tiles = [ci];
     const cand = [];
@@ -247,11 +251,13 @@ export class Towns {
     L.roles.set(ci, { kind: 'heart' });
     const rest = tiles.slice(1);
     const halves = marks.filter((m) => !(m.art[1] === 2 && m.art[2] === 2));
+    // Wonders first, then the newest buildings; at least a third stays homes.
+    const great = marks.filter((m) => m.art[1] === 2 && m.art[2] === 2).sort((a, b) => (b.wonder ? 1 : 0) - (a.wonder ? 1 : 0) || marks.indexOf(b) - marks.indexOf(a));
+    const room = Math.max(great.some((m) => m.wonder) ? 1 : 0, Math.ceil(rest.length * 0.66));
     let k = 0;
-    for (const m of marks) {
-      if (m.art[1] === 2 && m.art[2] === 2) {
-        if (k < rest.length) L.roles.set(rest[k++], { kind: 'landmark', mark: m });
-      }
+    for (const m of great) {
+      if (k >= rest.length || k >= room) break;
+      L.roles.set(rest[k++], { kind: 'landmark', mark: m });
     }
     for (; k < rest.length; k++) {
       const role = { kind: 'houses' };
@@ -262,8 +268,8 @@ export class Towns {
     // Small landmarks that found no room squeeze into the heart's corner.
     L.overflow = halves;
     if (!L.tileAge.has(ci)) L.tileAge.set(ci, age);
-    // Walls ring the town.
-    L.walls = c.buildings.includes('walls');
+    // Walls ring the town, until the age of steam pulls them down.
+    L.walls = c.buildings.includes('walls') && age < 6;
     const ring = new Set();
     if (L.walls) {
       const set = new Set(tiles);
@@ -275,14 +281,14 @@ export class Towns {
           const yy = y + dy;
           if (xx < 0 || yy < 0 || xx >= W || yy >= this.H) continue;
           const j = yy * W + xx;
-          if (!set.has(j)) ring.add(j);
+          const t = g.terrain[j];
+          if (!set.has(j) && !isWater(t) && t !== T.RIVER && t !== T.PEAK) ring.add(j);
         }
       }
     }
     for (const i of L.ring || []) touched.add(i);
     L.ring = [...ring];
     for (const i of L.ring) touched.add(i);
-    void c;
     return touched;
   }
 
@@ -374,13 +380,14 @@ export class Towns {
         this.addBld('lumbercamp', x0, y0, 2, 2, era, civ);
         cleared = 1;
       } else if (imp === IMP.MINE) {
-        this.addBld('mine', x0, y0, 2, 2, era, civ);
+        // The rocks stay; the mine sits at their foot.
+        this.addBld('mine', x0, y0 + 1, 2, 1, era, civ);
         cleared = 1;
       }
     }
     // Walls round a town.
     for (const L2 of this.lay.values()) {
-      if (!L2.walls || !L2.ring.includes(i)) continue;
+      if (!L2.walls || cid || !L2.ring.includes(i)) continue;
       const c2 = g.city(L2.id);
       if (!c2 || !c2.alive) continue;
       this.paintWall(i, L2, c2, x0, y0);

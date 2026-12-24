@@ -7,7 +7,7 @@ const climate = q.get('climate') || 'temperate';
 const list = [
   ['hut', 1, 1], ['house', 1, 1], ['rowhouse', 1, 2], ['house', 2, 2], ['apartment', 2, 2], ['palace', 2, 2], ['temple', 2, 2], ['market', 2, 2],
   ['granary', 2, 1], ['barracks', 2, 1], ['university', 2, 2], ['harbor', 2, 1], ['workshop', 2, 2], ['windmill', 1, 1], ['bank', 2, 2],
-  ['factory', 2, 2], ['station', 3, 2], ['office', 1, 1], ['amphitheater', 3, 3], ['monument', 2, 2], ['lumbercamp', 2, 2], ['mine', 2, 2], ['well', 1, 1], ['tower', 1, 1],
+  ['factory', 2, 2], ['station', 3, 2], ['office', 1, 1], ['amphitheater', 3, 3], ['monument', 2, 2], ['lumbercamp', 2, 2], ['mine', 2, 1], ['well', 1, 1], ['tower', 1, 1],
 ];
 const eras = [0, 1, 2, 3, 4, 5, 6, 7];
 const cw = 36;

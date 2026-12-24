@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1418">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Hearth & Banner">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icons/favicon-32.png" type="image/png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+<title>Hearth & Banner</title>
+<meta name="description" content="Hearth & Banner: a turn-based strategy game. Lead a people from the Stone Age to the modern world, grow living towns, and outwit your rivals.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=IM+Fell+English+SC&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<canvas id="map" aria-label="Map of the world"></canvas>
+
+<div id="ui" hidden>
+  <header id="top">
+    <button id="who" class="glass" title="The peoples of the world"></button>
+    <div id="purse" class="glass" title="Coins, and what comes in each turn"></div>
+    <button id="btn-tech" class="glass" title="Knowledge (T)"><span class="ic">📜</span><i id="tech-hint"></i></button>
+    <button id="btn-menu" class="glass" title="Menu (Esc)">☰</button>
+  </header>
+  <div id="banner" class="glass" hidden></div>
+  <div id="notes" aria-live="polite"></div>
+  <section id="panel" class="glass" hidden></section>
+  <div id="advice" class="glass" hidden></div>
+  <div id="end-wrap">
+    <button id="btn-next" class="glass" title="Next unit with moves left (N)" hidden>⟳</button>
+    <button id="btn-end" title="End the turn (Enter)"><b>End turn</b><span id="turn-no"></span></button>
+  </div>
+</div>
+
+<div id="screen">
+  <div class="card">
+    <h1>Hearth &amp; Banner</h1>
+    <p class="sub">From the first fires to the modern age: grow your towns, choose your knowledge, and lead your people.</p>
+    <div id="home">
+      <button id="btn-continue" class="btn go big" hidden>Continue</button>
+      <button id="btn-new" class="btn primary big">New game</button>
+      <button id="btn-how" class="btn">How to play</button>
+      <button id="btn-install" class="btn" hidden>Install as an app</button>
+    </div>
+    <form id="setup" hidden></form>
+  </div>
+</div>
+<div id="modal-back" hidden><div id="modal" class="glass"></div></div>
+<div id="toasts" aria-live="polite"></div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

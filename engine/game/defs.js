@@ -13,7 +13,9 @@ export const AGES = [
 ];
 
 /** Techs of an age a people must own to enter the next. */
-export const TECHS_PER_AGE = 3;
+export function techsNeeded(age) {
+  return age === 0 ? 4 : 3;
+}
 
 // ---------------------------------------------------------------------------
 // Terrain
@@ -68,7 +70,7 @@ export const IMPROVEMENTS = [
   null,
   { key: 'farm', name: 'Farm', cost: 2, growth: 1, coin: 0, tech: null, on: [T.PLAINS, T.MEADOW, T.RIVER, T.BEACH, T.DESERT, T.TUNDRA, T.ASH], text: 'Fields: +1 growth (+1 more on meadows and rivers).' },
   { key: 'lumber', name: 'Lumber camp', cost: 3, growth: 0, coin: 1, tech: 'woodcraft', on: [T.FOREST, T.TAIGA], text: 'Timber: +1 coin (+1 growth on herbs).' },
-  { key: 'mine', name: 'Mine', cost: 4, growth: 0, coin: 2, tech: 'masonry', on: [T.HILLS, T.MOUNTAIN], text: 'Stone and ore: +2 coins (+2 on iron, marble or gems).' },
+  { key: 'mine', name: 'Mine', cost: 5, growth: 0, coin: 2, tech: 'masonry', on: [T.HILLS, T.MOUNTAIN], text: 'Stone and ore: +2 coins (+2 on iron, marble or gems).' },
   { key: 'fishing', name: 'Fishing boats', cost: 3, growth: 1, coin: 1, tech: 'sailing', on: [T.COAST, T.LAKE], text: 'Fish: +1 growth, +1 coin (+1 growth on a shoal).' },
 ];
 
@@ -102,23 +104,26 @@ export function tierMult(age) {
 export function unitCost(cls, age, cities = 1) {
   const c = UNIT_CLASSES[cls];
   if (c.settler) return c.cost + 3 * Math.max(0, cities - 1);
-  return Math.round(c.cost * (1 + 0.5 * age));
+  return Math.round(c.cost * (1 + 0.8 * age));
 }
 
 /** Soldiers a people keeps for free; each beyond costs its upkeep a turn. */
 export function freeUnits(cities) {
-  return 2 + cities * 2;
+  return 2 + cities;
 }
 
 /** Coins a turn for a soldier beyond the free ones: later armies cost more. */
 export function upkeep(age) {
-  return Math.ceil((1 + age) / 2);
+  return Math.ceil(1 + age * 0.75);
 }
 
-/** Improvements a city can work: one per citizen, and two more. */
+/** Improvements a city can work: two, and one more for every two citizens. */
 export function workers(size) {
-  return size + 2;
+  return 2 + Math.ceil(size / 2);
 }
+
+/** Cities stand at least this far apart (tiles). */
+export const CITY_SPACING = 4;
 
 /** Cost to bring a unit up to its owner's age (in one of their cities). */
 export function upgradeCost(cls, from, to) {
@@ -138,27 +143,27 @@ export const BUILDINGS = {
   barracks: { name: 'Barracks', cost: 8, tech: 'bronze', text: 'Soldiers trained here start as veterans.' },
   library: { name: 'Library', cost: 12, tech: 'writing', score: 20, research: 0.1, text: 'Techs cost 10% less (up to 30% with several).' },
   harbor: { name: 'Harbour', cost: 8, tech: 'sailing', coastal: true, text: '+1 growth for each fishing ground; ships cost 1 less.' },
-  market: { name: 'Market', cost: 12, tech: 'currency', coin: 2, text: '+2 coins.' },
-  arena: { name: 'Arena', cost: 16, tech: 'philosophy', growth: 1, score: 40, text: '+1 growth, glory.' },
-  workshop: { name: 'Workshop', cost: 16, tech: 'engineering', coin: 3, text: '+3 coins.' },
+  market: { name: 'Market', cost: 14, tech: 'currency', coin: 2, text: '+2 coins.' },
+  arena: { name: 'Arena', cost: 18, tech: 'philosophy', growth: 1, score: 40, text: '+1 growth, glory.' },
+  workshop: { name: 'Workshop', cost: 20, tech: 'engineering', coin: 2, text: '+2 coins.' },
   windmill: { name: 'Windmill', cost: 12, tech: 'plough', text: 'Every farm of this city gives +1 growth.' },
-  university: { name: 'University', cost: 22, tech: 'printing', score: 40, research: 0.15, text: 'Techs cost 15% less (up to 30% in all).' },
-  bank: { name: 'Bank', cost: 24, tech: 'banking', coin: 4, text: '+4 coins.' },
-  factory: { name: 'Factory', cost: 30, tech: 'steam', coin: 5, text: '+5 coins.' },
-  station: { name: 'Railway station', cost: 20, tech: 'railways', coin: 2, growth: 1, text: '+2 coins, +1 growth.' },
-  exchange: { name: 'Exchange', cost: 40, tech: 'electricity', coin: 6, text: '+6 coins.' },
+  university: { name: 'University', cost: 32, tech: 'printing', score: 40, research: 0.15, text: 'Techs cost 15% less (up to 30% in all).' },
+  bank: { name: 'Bank', cost: 34, tech: 'banking', coin: 3, text: '+3 coins.' },
+  factory: { name: 'Factory', cost: 48, tech: 'steam', coin: 4, text: '+4 coins.' },
+  station: { name: 'Railway station', cost: 34, tech: 'railways', coin: 2, growth: 1, text: '+2 coins, +1 growth.' },
+  exchange: { name: 'Exchange', cost: 64, tech: 'electricity', coin: 5, text: '+5 coins.' },
 };
 
 /** One of each in the whole world. */
 export const WONDERS = {
   stones: { name: 'Standing Stones', cost: 12, tech: 'mysticism', score: 100, text: 'Temples everywhere give +1 more growth.' },
-  ziggurat: { name: 'Great Ziggurat', cost: 20, tech: 'writing', score: 150, text: '+1 coin in every city.' },
-  colossus: { name: 'Colossus', cost: 24, tech: 'currency', score: 150, text: '+3 coins here; ships cost 2 less.' },
-  library: { name: 'Great Library', cost: 30, tech: 'philosophy', score: 200, text: 'A free tech, and all techs cost 10% less.' },
-  cathedral: { name: 'Grand Cathedral', cost: 36, tech: 'feudalism', score: 250, text: '+2 growth in every city.' },
-  palace: { name: 'Royal Palace', cost: 44, tech: 'banking', score: 250, text: '+6 coins here; cities resist capture.' },
-  exhibition: { name: 'Great Exhibition', cost: 52, tech: 'steam', score: 300, text: 'Factories give +3 more coins.' },
-  tower: { name: 'Sky Tower', cost: 64, tech: 'electricity', score: 400, text: 'Glory beyond measure.' },
+  ziggurat: { name: 'Great Ziggurat', cost: 24, tech: 'writing', score: 150, text: '+1 coin in every city.' },
+  colossus: { name: 'Colossus', cost: 32, tech: 'currency', score: 150, text: '+3 coins here; ships cost 2 less.' },
+  library: { name: 'Great Library', cost: 44, tech: 'philosophy', score: 200, text: 'A free tech, and all techs cost 10% less.' },
+  cathedral: { name: 'Grand Cathedral', cost: 64, tech: 'feudalism', score: 250, text: '+2 growth in every city.' },
+  palace: { name: 'Royal Palace', cost: 90, tech: 'banking', score: 250, text: '+6 coins here; cities resist capture.' },
+  exhibition: { name: 'Great Exhibition', cost: 130, tech: 'steam', score: 300, text: 'Factories give +3 more coins.' },
+  tower: { name: 'Sky Tower', cost: 200, tech: 'electricity', score: 400, text: 'Glory beyond measure.' },
 };
 
 // ---------------------------------------------------------------------------
@@ -212,7 +217,7 @@ export const TECHS = [
 export const TECH = Object.fromEntries(TECHS.map((t) => [t.key, t]));
 
 /** Base cost of a tech of each age (before city count and libraries). */
-export const TECH_BASE = [6, 14, 26, 40, 64, 96, 136, 180];
+export const TECH_BASE = [6, 12, 22, 34, 50, 70, 92, 116];
 
 // ---------------------------------------------------------------------------
 // Cities

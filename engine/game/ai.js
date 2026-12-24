@@ -5,7 +5,7 @@
 //
 // aiSteps() yields after every action so the screen can show each one.
 
-import { UNIT_CLASSES, BUILDINGS, WONDERS, IMPROVEMENTS, IMP, TECHS, TECH, T, isWater, TERRAIN, RES, tierMult } from './defs.js';
+import { UNIT_CLASSES, BUILDINGS, WONDERS, IMPROVEMENTS, IMP, TECHS, TECH, T, isWater, TERRAIN, RES, tierMult, CITY_SPACING, techsNeeded, workers } from './defs.js';
 import { reachable } from './path.js';
 import { canAttack, preview, dist } from './combat.js';
 import { D8, canHoldCity } from './map.js';
@@ -118,8 +118,13 @@ function diplomacy(g, p, P) {
   for (const q of atWar) {
     const since = p.warSince[q.id] ?? g.turn;
     const theirs = strength(g, q.id);
-    if (g.turn - since >= 8 && (mine < theirs * 0.8 || g.turn - since >= 20) && (q.ai ? acceptPeace(g, q, p) : false)) {
+    if (g.turn - since >= 8 && (mine < theirs * 0.8 || g.turn - since >= 20) && (q.ai ? acceptPeace(g, q, p) : g.turn - (p.asked?.[q.id] ?? -99) >= 5)) {
       ev.push(...g.offerPeace(q.id));
+      if (!q.ai) {
+        // A person answers in their own time.
+        (p.asked ||= {})[q.id] = g.turn;
+        continue;
+      }
       p.lastPeace = g.turn;
       q.lastPeace = g.turn;
     }
@@ -178,7 +183,7 @@ function spend(g, p, P, memo, late = false) {
     const upkeep = g.upkeepOf(p.id);
     if (upkeep > 0 && threat <= 0) need *= 0.4;
     // An army in proportion to the realm.
-    if (unitsN >= cities.length * (atWar ? 4 : 2.5) + 3 && threat <= 0) need = 0;
+    if (unitsN >= cities.length * (atWar ? 2.5 : 1.5) + 3 && threat <= 0) need = 0;
     if (!defender && need > 0) {
       for (const cls of ['infantry', 'archer', 'cavalry', 'siege']) {
         const def = UNIT_CLASSES[cls];
@@ -192,7 +197,8 @@ function spend(g, p, P, memo, late = false) {
   }
   // Expansion: villages left to take, or room for settlers.
   const villages = g.cities.filter((c) => c.village && c.alive).length;
-  if (!late && villages < 3 && cities.length < 8) {
+  const wagons = g.unitsOf(p.id).filter((u) => UNIT_CLASSES[u.cls].settler).length;
+  if (!late && villages < 3 && wagons < 1 + (cities.length > 4 ? 1 : 0) && cities.length < 12) {
     for (const c of cities) {
       if (g.unitAt(c.x, c.y)) continue;
       const site = bestSite(g, p.id, c);
@@ -218,7 +224,7 @@ function spend(g, p, P, memo, late = false) {
   // Land improvements.
   for (const c of cities) {
     const need = 1 + 1 / (1 + c.size * 0.3);
-    const spare = c.size + 2 - g.improvedCount(c) - countPending(g, c);
+    const spare = workers(c.size) - g.improvedCount(c) - countPending(g, c);
     if (spare <= 0) continue;
     for (const i of g.tilesOf(c)) {
       if (g.imp[i] || g.pending[i] || g.cityAt(i)) continue;
@@ -244,8 +250,9 @@ function spend(g, p, P, memo, late = false) {
     const cost = g.techCost(p.id, t.key);
     let v = 2.2;
     const have = counts[t.age] || 0;
-    if (t.age === p.age && have === 2) v += 3.5; // the third tech brings a new age
-    if (t.age === p.age && have < 2) v += 1.2;
+    const need = techsNeeded(p.age);
+    if (t.age === p.age && have === need - 1) v += 3.5; // the last one needed brings a new age
+    if (t.age === p.age && have < need - 1) v += 1.2;
     v += techUse(g, p, t.key, atWar);
     opts.push({ v: v / cost, cost, run: () => g.research(t.key) });
   }
@@ -275,7 +282,7 @@ function spend(g, p, P, memo, late = false) {
   for (const o of opts) {
     if (o.cost > p.coins - reserve) continue;
     // Poor value is still worth buying when coins are piling up.
-    if (o.v < (p.coins > o.cost * 3 ? 0.01 : 0.12)) break;
+    if (o.v < (p.coins > o.cost * 2 ? 0.0005 : 0.1)) continue;
     try {
       return o.run();
     } catch {
@@ -582,7 +589,7 @@ function bestSite(g, pid, from) {
       if (g.map.part[i] !== g.map.part[from.y * W + from.x]) continue;
       let ok = true;
       for (const c of g.cities) {
-        if (c.alive && Math.max(Math.abs(c.x - x), Math.abs(c.y - y)) < 4) {
+        if (c.alive && Math.max(Math.abs(c.x - x), Math.abs(c.y - y)) < CITY_SPACING + 1) {
           ok = false;
           break;
         }
@@ -606,10 +613,11 @@ function settle(g, p, u, memo) {
     const x = i % W;
     const y = (i / W) | 0;
     if (g.owner[i] && g.owner[i] !== p.id) return false;
-    return !g.cities.some((c) => c.alive && Math.max(Math.abs(c.x - x), Math.abs(c.y - y)) < 3);
+    return !g.cities.some((c) => c.alive && Math.max(Math.abs(c.x - x), Math.abs(c.y - y)) < CITY_SPACING);
   };
   if (u.goal === undefined || !valid(u.goal)) u.goal = bestSite(g, p.id, u);
-  if (u.goal < 0) return !g.canFound(u) ? g.found(u.id) : null;
+  // Nowhere left to settle: they go back to their fields.
+  if (u.goal < 0) return !g.canFound(u) ? g.found(u.id) : g.disband(u.id);
   if (here === u.goal && !g.canFound(u)) return g.found(u.id);
   if (u.mp <= 0) return null;
   const f = field(g, memo, u.goal, false, false);

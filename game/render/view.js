@@ -10,8 +10,8 @@ import { makeCanvas } from '../../client/render/pix.js';
 import { CHUNK } from '../../client/render/ground.js';
 import { workerSprite } from '../../client/render/people.js';
 import { CHUNK_CELLS } from '../../engine/civ/town.js';
-import { UNIT_CLASSES, IMP, NEUTRAL_COLOR } from '../../engine/game/defs.js';
-import { unitSprite, shipBody } from './units.js';
+import { UNIT_CLASSES, IMP, NEUTRAL_COLOR, isWater } from '../../engine/game/defs.js';
+import { unitSprite } from './units.js';
 
 const TILE = 16;
 
@@ -34,8 +34,10 @@ export class View {
     this.labels = new Map();
     this.anims = [];
     this.floaters = [];
-    this.hidden = new Set(); // units drawn by an animation instead
-    this.posOverride = new Map();
+    this.hpHold = new Map(); // unit id -> { hp, until }: health shown until the blow lands
+    this.sprites = new Map(); // unit id -> how it was last drawn (for the fallen)
+    this.viewer = 0; // the player at the screen
+    this.hints = []; // tiles that can be put to work, with a city chosen
     this.sel = null; // { unit } or { city }
     this.reach = null;
     this.targets = [];
@@ -98,11 +100,11 @@ export class View {
   }
 
   /** Glide the camera to a tile (only if it is off-centre enough, unless forced). */
-  lookAt(x, y, { force = false, ppt = null, dur = 450 } = {}) {
+  lookAt(x, y, { force = false, ppt = null, dur = 450, dy = 0 } = {}) {
     const [sx, sy] = this.tileToScreen(x + 0.5, y + 0.5);
     const margin = Math.min(this.vw, this.vh) * 0.22;
     if (!force && sx > margin && sy > margin && sx < this.vw - margin && sy < this.vh - margin && !ppt) return;
-    this.cam = { t0: performance.now(), dur, fx: this.cx, fy: this.cy, fp: this.ppt, tx: x + 0.5, ty: y + 0.5, tp: ppt ?? this.ppt };
+    this.cam = { t0: performance.now(), dur, fx: this.cx, fy: this.cy, fp: this.ppt, tx: x + 0.5, ty: y + 0.5 + dy / (ppt ?? this.ppt), tp: ppt ?? this.ppt };
   }
 
   stepCam(now) {
@@ -168,10 +170,11 @@ export class View {
   // -------------------------------------------------------------------------
   // Selection overlays
 
-  setSelection(sel, reach = null, targets = []) {
+  setSelection(sel, reach = null, targets = [], hints = []) {
     this.sel = sel;
     this.reach = reach;
     this.targets = targets;
+    this.hints = hints;
   }
 
   // -------------------------------------------------------------------------
@@ -181,69 +184,99 @@ export class View {
     return this.anims.length > 0;
   }
 
-  /** Play a list of game events; resolves when the animations are done. */
-  play(events, { fast = false } = {}) {
+  /**
+   * Play a list of game events; resolves when the animations are done.
+   * follow: glide the camera to where it happens.
+   */
+  play(events, { fast = false, follow = true } = {}) {
     const g = this.game;
-    const speed = fast ? 0.45 : 1;
-    let t = performance.now();
-    const pending = [];
+    const speed = fast ? 0.6 : 1;
+    const start = performance.now();
+    let t = start;
+    const mine = [];
+    const add = (a) => {
+      this.anims.push(a);
+      mine.push(a);
+      return a;
+    };
+    const look = (x, y) => {
+      if (follow) this.lookAt(x, y);
+    };
     for (const e of events) {
       if (e.t === 'move') {
         const u = g.unit(e.unit);
+        const was = this.sprites.get(e.unit);
+        if (!u && !was) continue;
         const pts = [[e.from.x, e.from.y], ...e.path.map((i) => [i % this.W, (i / this.W) | 0])];
-        const dur = Math.max(160, pts.length * 150) * speed;
-        this.hidden.add(e.unit);
-        const a = { kind: 'move', unit: e.unit, cls: u?.cls, age: u?.age, owner: u?.owner, pts, t0: t, dur, emb: e.embarked };
-        this.anims.push(a);
-        pending.push(a);
-        t += dur * 0.85;
+        const dur = Math.max(170, (pts.length - 1) * 170) * speed;
         const last = pts[pts.length - 1];
-        this.lookAt(last[0], last[1]);
-      } else if (e.t === 'attack') {
-        const dur = 420 * speed;
-        const a = { kind: 'attack', unit: e.unit, from: e.from, to: e.to, t0: t, dur, dmg: e.dmg, ret: e.ret };
-        this.anims.push(a);
-        pending.push(a);
-        this.floaters.push({ x: e.to.x, y: e.to.y, text: `-${e.dmg}`, color: '#ffd27a', t0: t + dur * 0.45 });
-        if (e.ret) this.floaters.push({ x: e.from.x, y: e.from.y, text: `-${e.ret}`, color: '#ff9a8a', t0: t + dur * 0.8 });
+        add({ kind: 'move', unit: e.unit, cls: (u || was).cls, age: (u || was).age, owner: (u || was).owner, pts, t0: t, dur, flip: last[0] < pts[0][0] });
         t += dur;
-        this.lookAt(e.to.x, e.to.y);
+        look(last[0], last[1]);
+      } else if (e.t === 'attack') {
+        const a = g.unit(e.unit) || this.sprites.get(e.unit);
+        if (!a) continue;
+        const far = Math.max(Math.abs(e.to.x - e.from.x), Math.abs(e.to.y - e.from.y)) > 1 || UNIT_CLASSES[a.cls].range > 1;
+        const dur = (far ? 520 : 420) * speed;
+        const hit = t + dur * (far ? 0.6 : 0.5);
+        add({ kind: 'attack', unit: e.unit, cls: a.cls, age: a.age, owner: a.owner, from: e.from, to: e.to, t0: t, dur, hit, far, flip: e.to.x < e.from.x });
+        this.floaters.push({ x: e.to.x, y: e.to.y, text: `−${e.dmg}`, color: '#ffd27a', t0: hit });
+        const b = g.unit(e.target);
+        if (b) this.hpHold.set(b.id, { hp: b.hp + e.dmg, until: hit });
+        if (e.ret) {
+          const back = hit + 200 * speed;
+          this.floaters.push({ x: e.from.x, y: e.from.y, text: `−${e.ret}`, color: '#ff9a8a', t0: back });
+          add({ kind: 'spark', x: e.from.x, y: e.from.y, t0: back, dur: 260 * speed });
+          const au = g.unit(e.unit);
+          if (au) this.hpHold.set(au.id, { hp: au.hp + e.ret, until: back });
+          t = back + 120 * speed;
+        } else t += dur;
+        look(e.to.x, e.to.y);
       } else if (e.t === 'die') {
-        const dur = 500 * speed;
-        const a = { kind: 'die', x: e.x, y: e.y, t0: t, dur, sprite: this.lastSprite.get(e.unit) };
-        this.anims.push(a);
-        pending.push(a);
+        const was = this.sprites.get(e.unit);
+        const owner = e.hit ?? was?.owner;
+        if (!owner) continue;
+        // It stands until the blow lands, then falls.
+        add({ kind: 'die', unit: e.unit, cls: e.cls ?? was.cls, age: e.age ?? was.age, owner, x: e.x, y: e.y, show: start, t0: t - 140 * speed, dur: 520 * speed, flip: !!was?.flip });
       } else if (e.t === 'capture' || e.t === 'found') {
         const c = g.city(e.city);
-        if (c) {
-          this.floaters.push({ x: c.x, y: c.y - 0.4, text: e.t === 'found' ? 'Founded!' : 'Taken!', color: '#fff3c4', t0: t, big: true });
-          this.ring(c.x, c.y, g.player(c.owner)?.color || '#fff', t);
-          this.lookAt(c.x, c.y);
-        }
+        if (!c) continue;
+        this.floaters.push({ x: c.x, y: c.y - 0.4, text: e.t === 'found' ? 'Founded!' : 'Taken!', color: '#fff3c4', t0: t, big: true });
+        this.ring(c.x, c.y, g.player(c.owner)?.color || '#fff', t);
+        look(c.x, c.y);
       } else if (e.t === 'grow') {
         const c = g.city(e.city);
-        if (c) this.floaters.push({ x: c.x, y: c.y - 0.4, text: `Size ${e.size}`, color: '#bff0a0', t0: t });
+        if (c) {
+          this.floaters.push({ x: c.x, y: c.y - 0.4, text: `Size ${e.size}`, color: '#c8f2a8', t0: t });
+          this.ring(c.x, c.y, '#c8f2a8', t);
+        }
       } else if (e.t === 'spawn') {
         const u = g.unit(e.unit);
         if (u) this.ring(u.x, u.y, g.player(u.owner)?.color || '#fff', t);
-      } else if (e.t === 'improving' || e.t === 'build' || e.t === 'wonder') {
-        const x = e.i !== undefined ? e.i % this.W : g.city(e.city)?.x;
-        const y = e.i !== undefined ? (e.i / this.W) | 0 : g.city(e.city)?.y;
-        if (x !== undefined) this.ring(x, y, '#e8c46a', t);
+      } else if (e.t === 'pillage') {
+        this.floaters.push({ x: e.i % this.W, y: (e.i / this.W) | 0, text: 'Pillaged', color: '#ff9a8a', t0: t });
+        look(e.i % this.W, (e.i / this.W) | 0);
+      } else if (e.t === 'improving') this.ring(e.i % this.W, (e.i / this.W) | 0, '#e8c46a', t);
+      else if (e.t === 'build' || e.t === 'wonder') {
+        const c = g.city(e.city);
+        if (c) this.ring(c.x, c.y, '#e8c46a', t);
+      } else if (e.t === 'heal') {
+        const u = g.unit(e.unit);
+        if (u && u.owner === this.viewer) this.floaters.push({ x: u.x, y: u.y, text: '♥', color: '#c8f2a8', t0: t });
       }
     }
-    const end = Math.max(t, ...pending.map((a) => a.t0 + a.dur));
+    const end = Math.max(t, ...mine.map((a) => a.t0 + a.dur));
     return new Promise((res) => {
       const check = () => {
-        if (performance.now() >= end) {
-          for (const a of pending) {
-            if (a.kind === 'move') this.hidden.delete(a.unit);
-          }
-          this.anims = this.anims.filter((a) => !pending.includes(a));
-          res();
-        } else setTimeout(check, 30);
+        const left = end - performance.now();
+        if (left > 0) {
+          setTimeout(check, Math.min(60, left));
+          return;
+        }
+        this.anims = this.anims.filter((a) => !mine.includes(a));
+        res();
       };
-      setTimeout(check, 30);
+      check();
     });
   }
 
@@ -257,7 +290,6 @@ export class View {
   frame(now) {
     const g2 = this.g2;
     const dpr = this.dpr;
-    const game = this.game;
     this.stepCam(now);
     g2.setTransform(1, 0, 0, 1, 0, 0);
     g2.fillStyle = '#2c5a72';
@@ -300,85 +332,100 @@ export class View {
       }
     }
     this.pool.pump();
-    this.drawBorders(g2, vx0, vy0, vx1, vy1);
-    this.drawWork(g2, now, vx0, vy0, vx1, vy1);
+    this.drawBorders(g2);
+    if (ppt >= 12) this.drawWork(g2, now, vx0, vy0, vx1, vy1);
+    this.drawHints(g2, now);
     this.drawReach(g2, now);
-    this.drawCities(g2, now, vx0, vy0, vx1, vy1);
     this.drawUnits(g2, now, vx0, vy0, vx1, vy1);
+    this.drawCities(g2, now, vx0, vy0, vx1, vy1);
     this.drawTargets(g2, now);
     this.drawAnims(g2, now);
-    void game;
   }
 
-  /** Borders: thin lines in each people's colour along their land's edge, and a faint wash. */
-  drawBorders(g2, vx0, vy0, vx1, vy1) {
-    const game = this.game;
-    const W = this.W;
-    const x0 = Math.max(0, Math.floor(vx0));
-    const y0 = Math.max(0, Math.floor(vy0));
-    const x1 = Math.min(W - 1, Math.ceil(vx1));
-    const y1 = Math.min(this.H - 1, Math.ceil(vy1));
-    const ppt = this.ppt;
-    const own = game.owner;
-    // A light wash of colour over owned land.
-    g2.globalAlpha = 0.12;
-    for (let y = y0; y <= y1; y++) {
-      let run = -1;
-      let runOwner = 0;
-      for (let x = x0; x <= x1 + 1; x++) {
-        const o = x <= x1 ? own[y * W + x] : 0;
-        if (o !== runOwner) {
-          if (runOwner && run >= 0) {
-            const [sx, sy] = this.tileToScreen(run, y);
-            g2.fillStyle = game.player(runOwner).color;
-            g2.fillRect(sx, sy, (x - run) * ppt + 0.5, ppt + 0.5);
-          }
-          run = x;
-          runOwner = o;
-        }
-      }
-    }
-    g2.globalAlpha = 1;
-    const ins = Math.min(2.5, ppt * 0.08) / ppt;
-    const paths = new Map();
-    const seg = (k, ax, ay, bx, by) => {
-      if (!k) return;
-      let p = paths.get(k);
-      if (!p) paths.set(k, (p = []));
-      p.push(ax, ay, bx, by);
+  /**
+   * Borders: a line in each people's colour just inside the edge of its
+   * land, and a faint wash over it. Built once as paths in tile units and
+   * drawn scaled, so panning costs nothing.
+   */
+  buildBorders() {
+    const own = this.game.owner;
+    const { W, H } = this;
+    let h = 2166136261;
+    for (let i = 0; i < own.length; i++) h = Math.imul(h ^ own[i], 16777619);
+    if (h === this.borderKey) return;
+    this.borderKey = h;
+    const at = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : own[y * W + x]);
+    this.borders = new Map();
+    const of = (k) => {
+      let b = this.borders.get(k);
+      if (!b) this.borders.set(k, (b = { line: new Path2D(), wash: new Path2D() }));
+      return b;
     };
-    for (let y = y0; y <= y1; y++) {
-      for (let x = x0; x <= x1; x++) {
-        const a = own[y * W + x];
-        const r = x + 1 < W ? own[y * W + x + 1] : 0;
-        const b = y + 1 < this.H ? own[(y + 1) * W + x] : 0;
-        if (a !== r) {
-          seg(a, x + 1 - ins, y, x + 1 - ins, y + 1);
-          seg(r, x + 1 + ins, y, x + 1 + ins, y + 1);
+    const e = 0.055;
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const k = own[y * W + x];
+        if (!k) continue;
+        const b = of(k);
+        let x2 = x;
+        if (at(x - 1, y) !== k) {
+          while (at(x2 + 1, y) === k) x2++;
+          b.wash.rect(x, y, x2 - x + 1, 1);
         }
-        if (a !== b) {
-          seg(a, x, y + 1 - ins, x + 1, y + 1 - ins);
-          seg(b, x, y + 1 + ins, x + 1, y + 1 + ins);
+        const n = at(x, y - 1) !== k;
+        const s2 = at(x, y + 1) !== k;
+        const w = at(x - 1, y) !== k;
+        const r = at(x + 1, y) !== k;
+        const xa = x + (w ? e : 0);
+        const xb = x + 1 - (r ? e : 0);
+        const ya = y + (n ? e : 0);
+        const yb = y + 1 - (s2 ? e : 0);
+        if (n) {
+          b.line.moveTo(xa, y + e);
+          b.line.lineTo(xb, y + e);
         }
-        if (x === x0 && x > 0 && own[y * W + x - 1] !== a) seg(a, x + ins, y, x + ins, y + 1);
-        if (y === y0 && y > 0 && own[(y - 1) * W + x] !== a) seg(a, x, y + ins, x + 1, y + ins);
+        if (s2) {
+          b.line.moveTo(xa, y + 1 - e);
+          b.line.lineTo(xb, y + 1 - e);
+        }
+        if (w) {
+          b.line.moveTo(x + e, ya);
+          b.line.lineTo(x + e, yb);
+        }
+        if (r) {
+          b.line.moveTo(x + 1 - e, ya);
+          b.line.lineTo(x + 1 - e, yb);
+        }
       }
     }
-    g2.lineWidth = Math.max(1.5, Math.min(3.5, ppt * 0.09));
+  }
+
+  drawBorders(g2) {
+    if (this.borderVer !== this.game._ver) {
+      this.borderVer = this.game._ver;
+      this.buildBorders();
+    }
+    const ppt = this.ppt;
+    const [ox, oy] = this.tileToScreen(0, 0);
+    g2.save();
+    g2.translate(ox, oy);
+    g2.scale(ppt, ppt);
     g2.lineCap = 'round';
-    for (const [k, p] of paths) {
-      g2.strokeStyle = game.player(k).color;
-      g2.globalAlpha = 0.9;
-      g2.beginPath();
-      for (let i = 0; i < p.length; i += 4) {
-        const [ax, ay] = this.tileToScreen(p[i], p[i + 1]);
-        const [bx, by] = this.tileToScreen(p[i + 2], p[i + 3]);
-        g2.moveTo(ax, ay);
-        g2.lineTo(bx, by);
-      }
-      g2.stroke();
+    for (const [k, b] of this.borders) {
+      const color = this.game.player(k).color;
+      g2.globalAlpha = 0.1;
+      g2.fillStyle = color;
+      g2.fill(b.wash);
+      g2.globalAlpha = 0.5;
+      g2.strokeStyle = '#1b1418';
+      g2.lineWidth = Math.max(0.12, 3 / ppt);
+      g2.stroke(b.line);
+      g2.globalAlpha = 1;
+      g2.strokeStyle = color;
+      g2.lineWidth = Math.max(0.075, 1.8 / ppt);
+      g2.stroke(b.line);
     }
-    g2.globalAlpha = 1;
+    g2.restore();
   }
 
   /** Villagers at work on improvements being made, boats on fishing grounds. */
@@ -398,11 +445,12 @@ export class View {
             const [sx, sy] = this.tileToScreen(x + 0.3 + w * 0.45, y + 0.75);
             drawSprite(g2, s, sx, sy, k * 0.55, w === 1);
           }
-        } else if (imp === IMP.FISHING) {
+        } else if (imp === IMP.FISHING && (x * 7 + y * 5) % 3 !== 0) {
+          // Boats drift a little; not every ground has one out.
           const owner = game.owner[i];
           const bob = Math.sin(now / 600 + i) * 0.04;
-          const s = shipBody(0, owner ? game.player(owner).color : NEUTRAL_COLOR);
-          const [sx, sy] = this.tileToScreen(x + 0.5, y + 0.7 + bob);
+          const s = unitSprite('ship', 0, owner ? game.player(owner).color : NEUTRAL_COLOR);
+          const [sx, sy] = this.tileToScreen(x + 0.5 + Math.sin(now / 5000 + i * 2.1) * 0.22, y + 0.62 + ((i * 13) % 5) * 0.05 + bob);
           drawSprite(g2, s, sx, sy, k * 0.55, (i & 1) === 1);
         }
       }
@@ -492,103 +540,217 @@ export class View {
     }
   }
 
+  /** Tiles that could be put to work: a coin and its price. */
+  drawHints(g2, now) {
+    if (!this.hints.length) return;
+    const ppt = this.ppt;
+    const k = 1 + Math.sin(now / 350) * 0.05;
+    for (const h of this.hints) {
+      const [sx, sy] = this.tileToScreen(h.x + 0.5, h.y + 0.5);
+      if (sx < -ppt || sy < -ppt || sx > this.vw + ppt || sy > this.vh + ppt) continue;
+      const img = this.price(h.cost, h.can, h.green);
+      const w = (img.width / 2) * k;
+      const hh = (img.height / 2) * k;
+      g2.drawImage(img, sx - w / 2, sy - hh / 2, w, hh);
+    }
+  }
+
+  /** The running animation that shows a unit now (its latest begun, or the first to come). */
+  animOf(now) {
+    const by = new Map();
+    for (const a of this.anims) {
+      if (a.kind !== 'move' && a.kind !== 'attack') continue;
+      const b = by.get(a.unit);
+      if (!b || (a.t0 <= now && a.t0 >= b.t0)) by.set(a.unit, a);
+    }
+    return by;
+  }
+
   drawUnits(g2, now, vx0, vy0, vx1, vy1) {
     const game = this.game;
     const ppt = this.ppt;
-    const k = ppt / TILE;
-    const me = game.me;
-    this.lastSprite ||= new Map();
-    const list = game.units.filter((u) => !this.hidden.has(u.id) && u.x >= vx0 - 1 && u.y >= vy0 - 1 && u.x <= vx1 + 1 && u.y <= vy1 + 2);
-    list.sort((a, b) => a.y - b.y);
-    for (const u of list) {
-      const p = game.player(u.owner);
-      const s = unitSprite(u.cls, u.age, p.color, Math.floor(now / 500 + u.id) % 2 && u.owner === me.id && u.mp > 0 ? 1 : 0, u.embarked);
-      this.lastSprite.set(u.id, { s, owner: u.owner });
-      const [sx, sy] = this.tileToScreen(u.x + 0.5, u.y + 0.86);
-      const tired = u.owner === me.id && !me.ai && u.mp <= 0 && (u.acted || UNIT_CLASSES[u.cls].settler || true);
-      // A soft disc under each unit in its people's colour.
-      g2.fillStyle = p.color;
-      g2.globalAlpha = 0.35;
-      g2.beginPath();
-      g2.ellipse(sx, sy - 1, ppt * 0.36, ppt * 0.14, 0, 0, Math.PI * 2);
-      g2.fill();
-      g2.globalAlpha = tired ? 0.72 : 1;
-      drawSprite(g2, s, sx, sy, k, u.owner !== me.id && sx > this.vw * 0);
-      g2.globalAlpha = 1;
-      // Health bar and veteran star.
-      if (ppt >= 18) {
-        const bw = ppt * 0.6;
-        const bx = sx - bw / 2;
-        const by = sy - ppt * 0.98;
-        g2.fillStyle = 'rgba(30,20,24,0.8)';
-        g2.fillRect(bx - 1, by - 1, bw + 2, 5);
-        g2.fillStyle = u.hp / u.maxHp > 0.6 ? '#8cc06a' : u.hp / u.maxHp > 0.3 ? '#e8c46a' : '#d8604c';
-        g2.fillRect(bx, by, bw * (u.hp / u.maxHp), 3);
-        if (u.vet) {
-          g2.fillStyle = '#ffe08a';
-          g2.font = `${Math.round(ppt * 0.28)}px serif`;
-          g2.fillText('★', bx + bw + 2, by + 4);
-        }
-      }
-      if (this.sel?.unit === u) {
-        g2.strokeStyle = '#fff3c4';
-        g2.lineWidth = 2;
-        g2.beginPath();
-        g2.ellipse(sx, sy - 1, ppt * 0.42, ppt * 0.18, 0, 0, Math.PI * 2);
-        g2.stroke();
-      }
+    const anims = this.animOf(now);
+    const list = [];
+    for (const u of game.units) {
+      const a = anims.get(u.id);
+      if (a) continue;
+      if (u.x < vx0 - 1 || u.y < vy0 - 1 || u.x > vx1 + 1 || u.y > vy1 + 2) continue;
+      list.push({ u, x: u.x, y: u.y, emb: u.embarked, walk: 0 });
     }
+    // Units on the move or striking.
+    for (const a of anims.values()) {
+      const u = game.unit(a.unit) || a;
+      const f = Math.max(0, Math.min(1, (now - a.t0) / a.dur));
+      let { x, y } = { x: 0, y: 0 };
+      if (a.kind === 'move') {
+        const pos = f * (a.pts.length - 1);
+        const k = Math.min(a.pts.length - 2, Math.floor(pos));
+        const t = pos - k;
+        const p0 = a.pts[Math.max(0, k)];
+        const p1 = a.pts[k + 1];
+        x = p0[0] + (p1[0] - p0[0]) * t;
+        y = p0[1] + (p1[1] - p0[1]) * t;
+        if (p1[0] !== p0[0]) a.flip = p1[0] < p0[0];
+      } else {
+        // A lunge towards the enemy, or a recoil after a shot.
+        const push = a.far ? -0.08 * Math.max(0, 1 - Math.abs(f - 0.15) / 0.15) : 0.55 * Math.sin(Math.min(1, f * 1.15) * Math.PI);
+        x = a.from.x + (a.to.x - a.from.x) * push;
+        y = a.from.y + (a.to.y - a.from.y) * push;
+      }
+      const ti = Math.round(y) * this.W + Math.round(x);
+      list.push({ u, x, y, emb: isWater(game.terrain[ti]) && !game.cityAt(ti), walk: a.kind === 'move' && f > 0 && f < 1 ? 1 : 0, flip: a.flip });
+    }
+    // The fallen stand until struck down.
+    for (const a of this.anims) if (a.kind === 'die' && now < a.t0) list.push({ u: a, x: a.x, y: a.y, emb: isWater(game.terrain[a.y * this.W + a.x]) && !game.cityAt(a.y * this.W + a.x), flip: a.flip, dying: true });
+    list.sort((a, b) => a.y - b.y);
+    for (const d of list) this.drawUnit(g2, d, now, ppt);
+  }
+
+  drawUnit(g2, d, now, ppt) {
+    const { u } = d;
+    const game = this.game;
+    const p = game.player(u.owner);
+    if (!p) return;
+    const id = u.unit ?? u.id;
+    const was = this.sprites.get(id);
+    const flip = d.flip ?? was?.flip ?? false;
+    this.sprites.set(id, { cls: u.cls, age: u.age, owner: u.owner, flip });
+    const mine = u.owner === this.viewer;
+    const ready = mine && game.me.id === this.viewer && (u.mp > 0 || !u.acted) && !u.guard && u.hp !== undefined;
+    const frame = d.walk ? Math.floor(now / 130) % 2 : 0;
+    const s = unitSprite(u.cls, u.age, p.color, frame, d.emb && !UNIT_CLASSES[u.cls].naval);
+    const bob = d.walk ? 0 : ready ? Math.max(0, Math.sin(now / 260 + id)) * 0.05 : 0;
+    // In a town the garrison stands to one side, so the hall stays in sight.
+    const post = !d.walk && !d.dying && Number.isInteger(d.x) && Number.isInteger(d.y) && game.cityAt(d.y * this.W + d.x) ? -0.34 : 0;
+    const [sx, sy] = this.tileToScreen(d.x + 0.5 + post, d.y + 0.88);
+    const selected = this.sel?.unit === u;
+    // A disc in its people's colour; bright when it can still act.
+    g2.fillStyle = p.color;
+    g2.globalAlpha = ready ? 0.75 : 0.4;
+    g2.beginPath();
+    g2.ellipse(sx, sy - ppt * 0.03, ppt * 0.38, ppt * 0.15, 0, 0, Math.PI * 2);
+    g2.fill();
+    g2.globalAlpha = 1;
+    if (ready || selected) {
+      g2.strokeStyle = selected ? '#fff3c4' : 'rgba(255,243,196,0.75)';
+      g2.lineWidth = selected ? 2.5 : 1.2;
+      g2.stroke();
+    }
+    drawSprite(g2, s, sx, sy - bob * ppt, ppt / TILE, flip);
+    if (ppt < 18 || u.hp === undefined) return;
+    const hold = this.hpHold.get(id);
+    const hp = hold && now < hold.until ? hold.hp : u.hp;
+    if (hold && now >= hold.until) this.hpHold.delete(id);
+    const top = sy - Math.min(s.ay, 17) * (ppt / TILE) - 5;
+    if (hp < u.maxHp || selected) {
+      const bw = ppt * 0.62;
+      const bx = sx - bw / 2;
+      g2.fillStyle = 'rgba(27,20,24,0.85)';
+      g2.fillRect(bx - 1, top - 1, bw + 2, 5);
+      const f = Math.max(0, hp / u.maxHp);
+      g2.fillStyle = f > 0.6 ? '#94c870' : f > 0.3 ? '#e8c46a' : '#e06a54';
+      g2.fillRect(bx, top, bw * f, 3);
+    }
+    if (u.vet) this.star(g2, sx + ppt * 0.3, sy - ppt * 0.1, Math.max(3, ppt * 0.1));
+  }
+
+  star(g2, x, y, r) {
+    g2.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = -Math.PI / 2 + (k * Math.PI) / 5;
+      const q = k % 2 ? r * 0.45 : r;
+      if (k) g2.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q);
+      else g2.moveTo(x + Math.cos(a) * q, y + Math.sin(a) * q);
+    }
+    g2.closePath();
+    g2.lineWidth = 2;
+    g2.strokeStyle = '#2b1d26';
+    g2.stroke();
+    g2.fillStyle = '#ffe08a';
+    g2.fill();
+  }
+
+  burst(g2, x, y, f, ppt) {
+    const r = ppt * (0.16 + f * 0.42);
+    g2.globalAlpha = 1 - f;
+    g2.fillStyle = '#fff1c0';
+    g2.beginPath();
+    g2.arc(x, y, r * 0.8, 0, Math.PI * 2);
+    g2.fill();
+    g2.strokeStyle = '#ffb050';
+    g2.lineWidth = Math.max(1.5, ppt * 0.05);
+    g2.beginPath();
+    for (let k = 0; k < 7; k++) {
+      const a = k * 0.9 + 0.4;
+      g2.moveTo(x + Math.cos(a) * r * 0.7, y + Math.sin(a) * r * 0.7);
+      g2.lineTo(x + Math.cos(a) * r * 1.35, y + Math.sin(a) * r * 1.35);
+    }
+    g2.stroke();
+    g2.globalAlpha = 1;
   }
 
   drawAnims(g2, now) {
     const ppt = this.ppt;
-    const k = ppt / TILE;
     const game = this.game;
     for (const a of this.anims) {
-      const f = Math.max(0, Math.min(1, (now - a.t0) / a.dur));
-      if (now < a.t0 && a.kind !== 'move') continue;
-      if (a.kind === 'move') {
-        const pts = a.pts;
-        const pos = f * (pts.length - 1);
-        const i0 = Math.min(pts.length - 2, Math.floor(pos));
-        const t = pos - i0;
-        const p0 = pts[Math.max(0, i0)];
-        const p1 = pts[Math.min(pts.length - 1, i0 + 1)];
-        const x = p0[0] + (p1[0] - p0[0]) * t;
-        const y = p0[1] + (p1[1] - p0[1]) * t;
-        const owner = game.player(a.owner);
-        if (!owner) continue;
-        const ti = Math.round(y) * this.W + Math.round(x);
-        const water = game.terrain[ti] <= 2 && !game.cityAt(ti) && a.cls !== 'ship';
-        const s = unitSprite(a.cls, a.age, owner.color, Math.floor(now / 140) % 2, water || (a.emb && f >= 1));
-        const [sx, sy] = this.tileToScreen(x + 0.5, y + 0.86 - Math.abs(Math.sin(f * Math.PI * (pts.length - 1))) * 0.05);
-        drawSprite(g2, s, sx, sy, k, p1[0] < p0[0]);
-      } else if (a.kind === 'attack') {
-        // A flash at the target and sparks.
-        const [sx, sy] = this.tileToScreen(a.to.x + 0.5, a.to.y + 0.5);
-        const r = ppt * (0.2 + f * 0.5);
-        g2.globalAlpha = 1 - f;
-        g2.fillStyle = '#fff1c0';
-        g2.beginPath();
-        g2.arc(sx, sy, r, 0, Math.PI * 2);
-        g2.fill();
-        g2.globalAlpha = 1;
-        g2.strokeStyle = '#ffb050';
-        g2.lineWidth = 2;
-        for (let s = 0; s < 6; s++) {
-          const ang = s * 1.05 + a.t0;
-          g2.beginPath();
-          g2.moveTo(sx + Math.cos(ang) * r * 0.6, sy + Math.sin(ang) * r * 0.6);
-          g2.lineTo(sx + Math.cos(ang) * r * 1.2, sy + Math.sin(ang) * r * 1.2);
-          g2.stroke();
+      if (now < a.t0) continue;
+      const f = Math.min(1, (now - a.t0) / a.dur);
+      if (a.kind === 'attack') {
+        const [tx, ty] = this.tileToScreen(a.to.x + 0.5, a.to.y + 0.55);
+        if (a.far && now < a.hit) {
+          // The shot on its way: arrows and stones arc, bullets fly flat.
+          const [fx, fy] = this.tileToScreen(a.from.x + 0.5, a.from.y + 0.45);
+          const k = (now - a.t0) / (a.hit - a.t0);
+          const lob = a.cls === 'siege' || a.cls === 'ship' ? 0.9 : a.age < 5 ? 0.45 : 0.05;
+          const n = a.cls === 'archer' || a.cls === 'infantry' ? 3 : 1;
+          for (let q = 0; q < n; q++) {
+            const kk = Math.max(0, Math.min(1, k * 1.15 - q * 0.07));
+            if (kk <= 0 || kk >= 1) continue;
+            const x = fx + (tx - fx) * kk + (q - 1) * (n > 1 ? ppt * 0.07 : 0);
+            const y = fy + (ty - fy) * kk - Math.sin(kk * Math.PI) * lob * ppt;
+            if (n > 1 && a.age < 5) {
+              const dx = (tx - fx) / a.dur;
+              const dy = (ty - fy) / a.dur - (Math.cos(kk * Math.PI) * lob * ppt * Math.PI) / a.dur;
+              const m = Math.hypot(dx, dy) || 1;
+              const len = ppt * 0.2;
+              g2.strokeStyle = '#2b1d26';
+              g2.lineWidth = Math.max(1.5, ppt * 0.045);
+              g2.beginPath();
+              g2.moveTo(x - (dx / m) * len, y - (dy / m) * len);
+              g2.lineTo(x, y);
+              g2.stroke();
+            } else {
+              g2.fillStyle = a.age < 5 ? '#5a4c46' : '#2b2024';
+              g2.beginPath();
+              g2.arc(x, y, Math.max(1.5, ppt * (n > 1 ? 0.04 : 0.09)), 0, Math.PI * 2);
+              g2.fill();
+            }
+          }
+          // Powder smoke at the muzzle.
+          if (a.age >= 5 && k < 0.6) {
+            g2.globalAlpha = 0.5 * (1 - k / 0.6);
+            g2.fillStyle = '#e8e2d6';
+            g2.beginPath();
+            g2.arc(fx + Math.sign(tx - fx) * ppt * 0.25, fy, ppt * (0.12 + k * 0.25), 0, Math.PI * 2);
+            g2.fill();
+            g2.globalAlpha = 1;
+          }
         }
-      } else if (a.kind === 'die' && a.sprite) {
-        const owner = game.player(a.sprite.owner);
-        void owner;
-        const [sx, sy] = this.tileToScreen(a.x + 0.5, a.y + 0.86);
-        g2.globalAlpha = 1 - f;
-        drawSprite(g2, a.sprite.s, sx, sy + f * ppt * 0.2, k, false);
-        g2.globalAlpha = 1;
+        if (now >= a.hit) this.burst(g2, tx, ty, Math.min(1, (now - a.hit) / Math.max(120, a.t0 + a.dur - a.hit)), ppt);
+      } else if (a.kind === 'spark') {
+        const [x, y] = this.tileToScreen(a.x + 0.5, a.y + 0.55);
+        this.burst(g2, x, y, f, ppt * 0.8);
+      } else if (a.kind === 'die') {
+        const owner = game.player(a.owner);
+        const ti = a.y * this.W + a.x;
+        const s = unitSprite(a.cls, a.age, owner.color, 0, isWater(game.terrain[ti]) && !UNIT_CLASSES[a.cls].naval && !game.cityAt(ti));
+        const [sx, sy] = this.tileToScreen(a.x + 0.5, a.y + 0.88);
+        g2.save();
+        g2.globalAlpha = 1 - f * f;
+        g2.translate(sx, sy);
+        g2.rotate((a.flip ? 1 : -1) * Math.min(1, f * 1.6) * 1.35);
+        drawSprite(g2, s, 0, 0, ppt / TILE, a.flip);
+        g2.restore();
       } else if (a.kind === 'ring') {
         const [sx, sy] = this.tileToScreen(a.x + 0.5, a.y + 0.5);
         g2.strokeStyle = a.color;
@@ -600,18 +762,47 @@ export class View {
         g2.globalAlpha = 1;
       }
     }
-    this.anims = this.anims.filter((a) => a.kind === 'move' || a.kind === 'attack' || a.kind === 'die' ? true : now - a.t0 < a.dur);
+    this.anims = this.anims.filter((a) => a.kind !== 'ring' || now - a.t0 < a.dur);
     // Floating words and numbers.
-    this.floaters = this.floaters.filter((fl) => now - fl.t0 < 1400);
+    this.floaters = this.floaters.filter((fl) => now - fl.t0 < 1500);
     for (const fl of this.floaters) {
       if (now < fl.t0) continue;
-      const f = (now - fl.t0) / 1400;
-      const [sx, sy] = this.tileToScreen(fl.x + 0.5, fl.y + 0.2 - f * 0.8);
-      const img = this.text(fl.text, fl.big ? 15 : 13, fl.color);
-      g2.globalAlpha = f < 0.75 ? 1 : 1 - (f - 0.75) / 0.25;
-      g2.drawImage(img, Math.round(sx - img.width / 4), Math.round(sy - img.height / 4), img.width / 2, img.height / 2);
+      const f = (now - fl.t0) / 1500;
+      const [sx, sy] = this.tileToScreen(fl.x + 0.5, fl.y + 0.1);
+      const img = this.text(fl.text, fl.big ? 19 : 17, fl.color);
+      g2.globalAlpha = f < 0.7 ? 1 : 1 - (f - 0.7) / 0.3;
+      g2.drawImage(img, Math.round(sx - img.width / 4), Math.round(sy - img.height / 4 - (1 - Math.pow(1 - f, 3)) * 26), img.width / 2, img.height / 2);
       g2.globalAlpha = 1;
     }
+  }
+
+  /** A coin with a price, for tiles that can be worked. */
+  price(cost, can, green = false) {
+    const key = `p|${cost}|${can}|${green}`;
+    let c = this.labels.get(key);
+    if (c) return c;
+    c = makeCanvas(56, 34);
+    const g = c.getContext('2d');
+    g.globalAlpha = can ? 1 : 0.6;
+    g.fillStyle = can ? 'rgba(27,20,24,0.88)' : 'rgba(27,20,24,0.7)';
+    round(g, 0, 0, 56, 34, 17);
+    g.fill();
+    // A leaf where the land feeds growth, a coin where it pays.
+    g.fillStyle = !can ? '#9a8f7c' : green ? '#94c870' : '#e8c46a';
+    g.beginPath();
+    if (green) {
+      g.moveTo(9, 26);
+      g.quadraticCurveTo(7, 9, 26, 9);
+      g.quadraticCurveTo(27, 26, 9, 26);
+    } else g.arc(17, 17, 9, 0, Math.PI * 2);
+    g.fill();
+    g.font = "700 24px 'IM Fell English', Georgia, serif";
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#fbf2dc';
+    g.fillText(String(cost), 40, 18);
+    this.labels.set(key, c);
+    return c;
   }
 
   // -------------------------------------------------------------------------

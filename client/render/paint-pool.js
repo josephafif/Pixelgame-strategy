@@ -11,6 +11,7 @@ export class PaintPool {
     this.onResult = onResult;
     this.wanted = new Map(); // key -> { prio, make }
     this.flight = new Map(); // key -> worker
+    this.fails = new Map(); // key -> times painting it went wrong
     this.workers = [];
     this.ok = typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && typeof OffscreenCanvas.prototype.transferToImageBitmap === 'function';
     if (!this.ok) return;
@@ -53,7 +54,7 @@ export class PaintPool {
 
   /** Ask for a job; `make()` builds its message only when a worker takes it. */
   want(key, prio, make) {
-    if (this.flight.has(key)) return;
+    if (this.flight.has(key) || this.fails.get(key) >= 3) return;
     const w = this.wanted.get(key);
     if (!w || prio < w.prio) this.wanted.set(key, { prio, make });
   }
@@ -80,6 +81,7 @@ export class PaintPool {
     w.jobs = Math.max(0, w.jobs - 1);
     this.flight.delete(data.key);
     if (data.error) {
+      this.fails.set(data.key, (this.fails.get(data.key) || 0) + 1);
       console.error('paint job failed', data.key, data.error);
       return;
     }

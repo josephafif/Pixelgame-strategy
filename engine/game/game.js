@@ -8,9 +8,9 @@
 import { Rng } from '../core/rng.js';
 import { makeMap, canHoldCity, D8 } from './map.js';
 import {
-  T, TERRAIN, isWater, AGES, TECHS, TECH, TECH_BASE, TECHS_PER_AGE, UNIT_CLASSES, UNIT_NAMES, unitCost, upgradeCost,
+  T, TERRAIN, isWater, AGES, TECHS, TECH, TECH_BASE, techsNeeded, UNIT_CLASSES, UNIT_NAMES, unitCost, upgradeCost,
   BUILDINGS, WONDERS, IMP, IMPROVEMENTS, RES, growthNeeded, borderRadius, rewardsFor, REWARDS, PEOPLES, DIFFICULTY,
-  SCORE, VETERAN_KILLS, VETERAN_HP, freeUnits, workers, upkeep,
+  SCORE, VETERAN_KILLS, VETERAN_HP, freeUnits, workers, upkeep, CITY_SPACING,
 } from './defs.js';
 import { townName, nameRng, CULTURES } from './names.js';
 import { reachable, routeTo, mpAfter, unitMoves } from './path.js';
@@ -320,7 +320,7 @@ export class Game {
   // Economy
 
   /**
-   * The improvements a city works: one per citizen and two more, the most
+   * The improvements a city works (as many as it has hands for), the most
    * rewarding first. Returns [{ i, growth, coin }].
    */
   worked(c) {
@@ -376,7 +376,7 @@ export class Game {
 
   coinsOf(c) {
     const p = this.player(c.owner);
-    let k = 1 + c.size + (c.capital ? 2 : 0) + c.coinBonus;
+    let k = 1 + Math.ceil(c.size / 2) + (c.capital ? 2 : 0) + c.coinBonus;
     for (const w of this.worked(c)) k += w.coin;
     for (const b of c.buildings) k += BUILDINGS[b]?.coin || 0;
     if (c.buildings.includes('factory') && this.wonderOwner('exhibition') === c.owner) k += 3;
@@ -437,7 +437,7 @@ export class Game {
     let age = 0;
     for (let a = 0; a < AGES.length - 1; a++) {
       const n = TECHS.filter((t) => t.age === a && p.techs.includes(t.key)).length;
-      if (n >= TECHS_PER_AGE) age = a + 1;
+      if (n >= techsNeeded(a)) age = a + 1;
       else break;
     }
     if (age > p.age) {
@@ -593,7 +593,7 @@ export class Game {
     this.touch();
     const ev = [{ t: 'move', unit: u.id, from, path, embarked: u.embarked }];
     const city = this.cityAt(to);
-    if (city && city.owner !== u.owner) ev.push({ t: 'occupy', unit: u.id, city: city.id });
+    if (city && city.owner !== u.owner) ev.push({ t: 'occupy', unit: u.id, city: city.id, hit: city.owner, x, y });
     return ev;
   }
 
@@ -611,12 +611,10 @@ export class Game {
     a.busy = true;
     if (!UNIT_CLASSES[a.cls].skirmish) a.mp = 0;
     else a.mp = Math.max(0, a.mp - 1);
-    const pa = this.player(a.owner);
-    const pb = this.player(b.owner);
-    ev.push({ t: 'attack', unit: a.id, target: b.id, from: { x: a.x, y: a.y }, to: { x, y }, dmg: r.dmg, ret: 0 });
+    ev.push({ t: 'attack', unit: a.id, target: b.id, from: { x: a.x, y: a.y }, to: { x, y }, dmg: r.dmg, ret: 0, by: a.owner, hit: b.owner, age: a.age, far: UNIT_CLASSES[a.cls].range > 1 });
     if (b.hp <= 0) {
       this.kill(b, a);
-      ev.push({ t: 'die', unit: b.id, x, y, by: a.id });
+      ev.push({ t: 'die', unit: b.id, x, y, by: a.id, hit: b.owner, cls: b.cls, age: b.age });
       // Melee victors advance into the tile they cleared.
       const ca = UNIT_CLASSES[a.cls];
       const i = y * this.W + x;
@@ -628,18 +626,16 @@ export class Game {
         a.mp = UNIT_CLASSES[a.cls].skirmish ? a.mp : 0;
         ev.push({ t: 'move', unit: a.id, from, path: [i], advance: true });
         const city = this.cityAt(i);
-        if (city && city.owner !== a.owner) ev.push({ t: 'occupy', unit: a.id, city: city.id });
+        if (city && city.owner !== a.owner) ev.push({ t: 'occupy', unit: a.id, city: city.id, hit: city.owner, x, y });
       }
     } else if (r.ret > 0) {
       a.hp -= r.ret;
       ev[0].ret = r.ret;
       if (a.hp <= 0) {
         this.kill(a, b);
-        ev.push({ t: 'die', unit: a.id, x: a.x, y: a.y, by: b.id });
+        ev.push({ t: 'die', unit: a.id, x: a.x, y: a.y, by: b.id, hit: a.owner, cls: a.cls, age: a.age });
       }
     }
-    void pa;
-    void pb;
     this.touch();
     return ev;
   }
@@ -718,6 +714,7 @@ export class Game {
     const def = UNIT_CLASSES[cls];
     if (!def) fail('No such unit.');
     if (def.tech && !p.techs.includes(def.tech)) fail(`Needs ${TECH[def.tech].name}.`);
+    if (c.trained === this.turn) fail('This city has trained a unit this turn.');
     let x = c.x;
     let y = c.y;
     if (def.naval) {
@@ -727,13 +724,34 @@ export class Game {
       x = w % this.W;
       y = (w / this.W) | 0;
       if (this.unitAt(x, y)) fail('The harbour water is taken.');
-    } else if (this.unitAt(x, y)) fail('A unit already stands in the city.');
+    } else if (this.unitAt(x, y)) {
+      // The city is guarded: the new unit musters just outside.
+      const i = this.musterTile(c);
+      if (i < 0) fail('There is no room round the city.');
+      x = i % this.W;
+      y = (i / this.W) | 0;
+    }
     const cost = this.unitPrice(c, cls);
     if (p.coins < cost) fail('Not enough coins.');
     p.coins -= cost;
     const vet = (c.buildings.includes('barracks') || c.drill) && !def.settler && !def.naval;
     const u = this.addUnit(p.id, cls, x, y, p.age, { vet });
+    c.trained = this.turn;
     return [{ t: 'spawn', unit: u.id, city: c.id }];
+  }
+
+  /** A free tile of dry land beside a city, or -1. */
+  musterTile(c) {
+    for (const [dx, dy] of D8) {
+      const x = c.x + dx;
+      const y = c.y + dy;
+      const i = y * this.W + x;
+      if (!this.inside(x, y) || this.unitAt(x, y) || this.cityAt(i)) continue;
+      if (isWater(this.terrain[i]) || this.terrain[i] === T.PEAK) continue;
+      if (this.owner[i] && this.owner[i] !== c.owner) continue;
+      return i;
+    }
+    return -1;
   }
 
   unitPrice(c, cls) {
@@ -862,7 +880,7 @@ export class Game {
     u.busy = true;
     this.me.coins += 2;
     this.touch();
-    return [{ t: 'pillage', unit: u.id, i }];
+    return [{ t: 'pillage', unit: u.id, i, hit: this.owner[i], x: u.x, y: u.y }];
   }
 
   research(key) {
@@ -887,7 +905,7 @@ export class Game {
     if (!canHoldCity(this.terrain[i])) return 'A city cannot stand here.';
     if (this.owner[i] && this.owner[i] !== u.owner) return 'This land belongs to another people.';
     for (const c of this.cities) {
-      if (c.alive && dist(c, u) < 3) return 'Too close to another city.';
+      if (c.alive && dist(c, u) < CITY_SPACING) return 'Too close to another city.';
     }
     return null;
   }
@@ -943,17 +961,10 @@ export class Game {
     const ev = [{ t: 'reward', city: c.id, key }];
     const free = (cls, vet = false) => {
       if (this.unitAt(c.x, c.y)) {
-        // Room beside the city.
-        for (const [dx, dy] of D8) {
-          const x = c.x + dx;
-          const y = c.y + dy;
-          if (this.inside(x, y) && !this.unitAt(x, y) && !isWater(this.terrain[y * this.W + x]) && this.terrain[y * this.W + x] !== T.PEAK) {
-            const u = this.addUnit(p.id, cls, x, y, p.age, { vet });
-            ev.push({ t: 'spawn', unit: u.id, city: c.id });
-            return;
-          }
-        }
-        p.coins += unitCost(cls, p.age);
+        // Room beside the city, or its worth in coins.
+        const i = this.musterTile(c);
+        if (i < 0) p.coins += unitCost(cls, p.age);
+        else ev.push({ t: 'spawn', unit: this.addUnit(p.id, cls, i % this.W, (i / this.W) | 0, p.age, { vet }).id, city: c.id });
         return;
       }
       const u = this.addUnit(p.id, cls, c.x, c.y, p.age, { vet });
@@ -999,21 +1010,45 @@ export class Game {
     if (p.rel[q.id] === 'war') fail('Already at war.');
     p.rel[q.id] = 'war';
     q.rel[p.id] = 'war';
+    if (p.offers) delete p.offers[q.id];
+    if (q.offers) delete q.offers[p.id];
     this.log(`${p.name} declared war on ${q.name}.`, { pid: p.id, kind: 'war', other: q.id });
     this.touch();
     return [{ t: 'war', a: p.id, b: q.id }];
   }
 
-  /** Offer peace; the other side accepts if it wants peace (AI decides via acceptPeace). */
+  /**
+   * Offer peace. A computer people answers at once (acceptPeace decides);
+   * a person finds the offer waiting at the start of their turn.
+   */
   offerPeace(target) {
     const p = this.me;
     const q = this.player(target);
     if (!q || p.rel[q.id] !== 'war') fail('Not at war.');
-    const yes = q.ai ? (this.acceptPeace ? this.acceptPeace(this, q, p) : true) : true;
-    if (!yes) return [{ t: 'peace-refused', a: p.id, b: q.id }];
+    if (p.offers?.[q.id]) return this.answerPeace(q.id, true);
+    if (!q.ai) {
+      q.offers ||= {};
+      q.offers[p.id] = this.turn;
+      return [{ t: 'peace-offer', a: p.id, b: q.id }];
+    }
+    if (this.acceptPeace && !this.acceptPeace(this, q, p)) return [{ t: 'peace-refused', a: p.id, b: q.id }];
+    return this.makePeace(p, q);
+  }
+
+  /** Answer a waiting offer of peace from another people. */
+  answerPeace(from, yes) {
+    const p = this.me;
+    const q = this.player(from);
+    if (!p.offers?.[from]) fail('No such offer.');
+    delete p.offers[from];
+    if (!yes || !q.alive || p.rel[from] !== 'war') return [{ t: 'peace-refused', a: from, b: p.id }];
+    return this.makePeace(p, q);
+  }
+
+  makePeace(p, q) {
     p.rel[q.id] = 'peace';
     q.rel[p.id] = 'peace';
-    // Units inside the other's borders are sent home: they are moved out next turn by their owners.
+    if (q.offers) delete q.offers[p.id];
     this.log(`${p.name} and ${q.name} made peace.`, { pid: p.id, kind: 'peace', other: q.id });
     this.touch();
     return [{ t: 'peace', a: p.id, b: q.id }];

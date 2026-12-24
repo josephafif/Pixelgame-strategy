@@ -41,6 +41,8 @@ export function reachable(g, u) {
   const rail = p.techs.includes('railways');
   const bridges = p.techs.includes('engineering');
   const start = u.y * W + u.x;
+  // A unit caught inside a land that has just closed (peace) may walk out of it.
+  const caught = g.owner[start];
   const unitAt = g.unitGrid();
   const enemyNear = g.zocGrid(u.owner);
   const full = u.mp;
@@ -69,7 +71,8 @@ export function reachable(g, u) {
       const water = isWater(t) && !city;
       // Closed borders of peoples at peace.
       const own = g.owner[ni];
-      if (own && own !== u.owner && !g.atWar(u.owner, own) && !(city && city.owner === 0)) continue;
+      if (own && own !== u.owner && own !== caught && !g.atWar(u.owner, own) && !(city && city.owner === 0)) continue;
+      if (city && city.owner && city.owner !== u.owner && !g.atWar(u.owner, city.owner)) continue;
       let cost;
       let stop = false;
       if (naval) {

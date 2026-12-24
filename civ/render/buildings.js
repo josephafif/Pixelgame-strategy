@@ -34,7 +34,8 @@ export function buildingSprite(spec) {
   const rnd = srng(((spec.v | 0) + 1) * 7919 + spec.era * 131 + spec.w * 17 + spec.d * 3);
   const W = spec.w * CELL;
   const D = spec.d * CELL;
-  make(m, { ...spec, W, D, rnd, era: spec.era | 0, climate: spec.climate || 'temperate' });
+  // Wall pieces carry the sides they join in their variant.
+  make(m, { ...spec, W, D, rnd, era: spec.era | 0, climate: spec.climate || 'temperate', links: spec.links ?? ((spec.v | 0) & 15) });
   const state = spec.state || 'ok';
   if (state === 'ruin') ruin(m, rnd);
   else if (state === 'build') construction(m, rnd);
@@ -1009,30 +1010,55 @@ function bank(m, o) {
   m.gable(1, 2, W - 1, D - 1, 9.5, (W - 2) / 2 * 0.35, 'y', mat('lead'), { over: 0.3, gable: st, edge: st });
 }
 
-/** A lumber camp: a sawpit hut and stacked logs in a clearing. */
+/** A lumber camp: a hut, a log pile and fresh stumps in a clearing. */
 function lumbercamp(m, o) {
-  const { W, D, era } = o;
+  const { W, D, era, rnd } = o;
   const wm = era >= 6 ? mat('planks') : mat('logs');
-  m.box(1, 2, 0, W * 0.55, D - 2, 4, wm, { top: false, south: facade({ door: true, doorW: 2, doorH: 3, doorColor: '#4a3020' }) });
-  m.gable(1, 2, W * 0.55, D - 2, 4, 2, 'x', mat(era >= 6 ? 'metal' : 'shingle'), { over: 0.5, gable: wm });
-  for (let k = 0; k < 3; k++) m.cyl(W * 0.7 + (k % 2) * 1.5, D - 2 - k * 0.2, 0.9, k > 1 ? 1.6 : 0, k > 1 ? 3.2 : 1.6, mat('logs'), { top: mat('woodLight'), seg: 8, part: 'detail' });
-  m.box(W * 0.62, D - 3.2, 0, W - 0.5, D - 1.5, 1.6, mat('logs'), { top: mat('woodLight'), part: 'detail' });
+  const x1 = W * 0.52;
+  const y1 = D * 0.55;
+  m.box(1, 2, 0, x1, y1, 4, wm, { top: false, south: facade({ door: true, doorW: 2, doorH: 3, doorColor: '#4a3020' }) });
+  m.gable(1, 2, x1, y1, 4, 2.4, 'x', mat(era >= 6 ? 'slate' : era >= 3 ? 'shingle' : 'thatch'), { over: 0.7, gable: wm });
+  // Logs laid up in two layers.
+  const lx = W * 0.58;
+  const ly = D * 0.72;
+  m.box(lx, ly - 2.6, 0, W - 0.8, ly, 1.6, mat('logs'), { top: mat('woodLight'), part: 'detail' });
+  m.box(lx + 1, ly - 2.2, 1.6, W - 1.8, ly - 0.4, 3, mat('logs'), { top: mat('woodLight'), part: 'detail' });
+  // Stumps where the trees stood.
+  for (const [x, y] of [[2.5, D - 2.5], [6.5 + rnd() * 2, D - 1.8], [W - 3, 2.5], [W * 0.62, 3.4 + rnd()]]) m.cyl(x, y, 0.9, 0, 1.3, mat('wood'), { top: mat('woodLight'), seg: 8, part: 'detail' });
 }
 
-/** A mine: a timbered entrance in the hillside with a cart of ore. */
+/** A mine: a timbered mouth in a knoll of rock; later a winding tower and an engine house. */
 function mineEntrance(m, o) {
-  const { W, D, era } = o;
+  const { W, D, era, rnd } = o;
   const rock = mat('rubble');
-  m.box(1, 2, 0, W - 1, D - 3, 5, rock, { top: mat('rubble') });
-  m.hip(1, 2, W - 1, D - 3, 5, 2.5, mat('rubble'), { over: 0 });
-  const cx = W / 2;
-  // Timber frame round a dark mouth.
-  m.quad([cx - 1.5, D - 2.95, 0], [cx + 1.5, D - 2.95, 0], [cx + 1.5, D - 2.95, 3.5], [cx - 1.5, D - 2.95, 3.5], { ramp: rampOf('#2b2024') }, { n: [0, 1, 0], part: 'detail', bias: 0.3 });
-  m.box(cx - 2.2, D - 3, 0, cx - 1.4, D - 2.4, 4.2, mat('beam'), { part: 'detail' });
-  m.box(cx + 1.4, D - 3, 0, cx + 2.2, D - 2.4, 4.2, mat('beam'), { part: 'detail' });
-  m.box(cx - 2.2, D - 3, 3.6, cx + 2.2, D - 2.4, 4.4, mat('beam'), { part: 'detail' });
-  // Cart and rails.
-  m.box(W - 4, D - 1.8, 0.6, W - 1.5, D - 0.6, 2, mat(era >= 6 ? 'iron' : 'wood'), { top: mat('stone'), part: 'detail' });
+  if (era >= 5) {
+    // Engine house and headframe.
+    const wall = mat('brick');
+    m.box(1, 1.5, 0, W * 0.42, D - 1, 5, wall, { top: false, south: facade({ door: true, doorW: 2, doorH: 3, floors: 1, floorH: 4, z0: 1, winW: 1, winH: 2, bay: 3 }) });
+    m.gable(1, 1.5, W * 0.42, D - 1, 5, 2, 'x', mat('slate'), { over: 0.4, gable: wall });
+    m.box(2, 2, 5, 3.4, 3.4, 11, wall, { part: 'detail' });
+    const cx = W * 0.72;
+    for (const [x, y] of [[cx - 2.4, 1.5], [cx + 2.4, 1.5], [cx - 2.4, D - 1.2], [cx + 2.4, D - 1.2]]) m.pole(x, y, 0, 9, mat(era >= 6 ? 'iron' : 'beam'));
+    m.box(cx - 2.8, 1.2, 9, cx + 2.8, D - 1, 10, mat(era >= 6 ? 'iron' : 'beam'), { part: 'detail' });
+    m.cyl(cx, D / 2, 1.7, 10, 11.6, mat(era >= 6 ? 'iron' : 'wood'), { seg: 12, part: 'detail' });
+    m.cone(W - 1.6, D - 1.4, 1.5, 0, 1.6, mat('stone'), { seg: 8, part: 'detail' });
+    return;
+  }
+  // The knoll: a few rounded humps of rock.
+  const cx = W * 0.42;
+  m.cyl(cx, D * 0.42, 3.4, 0, 3.2, rock, { seg: 9, top: rock });
+  m.cone(cx, D * 0.42, 3.4, 3.2, 2.2, rock, { seg: 9 });
+  m.cyl(cx - 3.6, D * 0.5, 2.2, 0, 1.8, rock, { seg: 8, top: rock });
+  m.cone(cx - 3.6, D * 0.5, 2.2, 1.8, 1.4, rock, { seg: 8 });
+  m.cone(cx + 3.6 + rnd(), D * 0.4, 2, 0, 2.6, rock, { seg: 8 });
+  // The mouth, framed in timber.
+  const y = D * 0.42 + 3.5;
+  m.quad([cx - 1.4, y, 0], [cx + 1.4, y, 0], [cx + 1.4, y, 3], [cx - 1.4, y, 3], { ramp: rampOf('#2b2024') }, { n: [0, 1, 0], part: 'detail', bias: 0.6 });
+  m.box(cx - 2, y - 0.4, 0, cx - 1.3, y + 0.3, 3.6, mat('beam'), { part: 'detail' });
+  m.box(cx + 1.3, y - 0.4, 0, cx + 2, y + 0.3, 3.6, mat('beam'), { part: 'detail' });
+  m.box(cx - 2.2, y - 0.4, 3.1, cx + 2.2, y + 0.3, 3.8, mat('beam'), { part: 'detail' });
+  // A cart of ore.
+  m.box(W - 4, D - 2.4, 0.7, W - 1, D - 0.8, 2.2, mat('wood'), { top: mat('stone'), part: 'detail' });
 }
 
 // ---------------------------------------------------------------------------
@@ -1231,5 +1257,5 @@ export const SIZES = {
   barracks: [[2, 1], [2, 2]],
   bank: [[2, 2]],
   lumbercamp: [[2, 2]],
-  mine: [[2, 2]],
+  mine: [[2, 1]],
 };
