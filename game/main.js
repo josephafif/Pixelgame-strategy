@@ -1,8 +1,10 @@
 // Hearth & Banner: starting games, whose turn it is, playing the computer's
 // turns on screen, saving, and the map's input (drag, pinch, wheel, tap).
 
-import { Game, loadGame, GameError } from '../engine/game/game.js';
-import { installAI, aiSteps, aiTurn } from '../engine/game/ai.js';
+import { Game, loadGame, GameError, COMMANDS } from '../engine/game/game.js';
+import { installAI, aiTurn } from '../engine/game/ai.js';
+import { computers, finishTurn as endOfTurn, applyEntry } from '../engine/game/replay.js';
+import { Online, keepSeat } from './online.js';
 import { Towns } from './render/towns.js';
 import { View } from './render/view.js';
 import { UI } from './ui/ui.js';
@@ -13,7 +15,7 @@ const $ = (id) => document.getElementById(id);
 const q = new URLSearchParams(location.search);
 const SAVE = 'hearth-banner-save';
 
-const app = { game: null, towns: null, view: null, ui: null, busy: false, fast: false, gen: 0 };
+const app = { game: null, towns: null, view: null, ui: null, online: null, busy: false, fast: false, gen: 0 };
 window.hearth = app;
 
 try {
@@ -25,7 +27,7 @@ try {
 // ---------------------------------------------------------------------------
 // Games
 
-function open(game) {
+function open(game, camera = null) {
   app.gen++;
   app.view?.destroy();
   installAI(game);
@@ -39,18 +41,53 @@ function open(game) {
   app.busy = false;
   $('screen').hidden = true;
   $('ui').hidden = false;
-  const p = game.me;
+  const p = app.ui.viewer;
   const home = game.city(p.capital);
-  if (home) app.view.lookAt(home.x, home.y, { force: true, ppt: Math.max(app.view.minPpt(), window.innerWidth < 640 ? 34 : 44), dur: 10 });
+  app.turnSeen = game.turn;
+  if (camera) Object.assign(app.view, camera);
+  else if (home) app.view.lookAt(home.x, home.y, { force: true, ppt: Math.max(app.view.minPpt(), window.innerWidth < 640 ? 34 : 44), dur: 10 });
 }
 
 export function start(opts) {
+  leaveTable();
   open(new Game(opts));
   if (app.game.me.ai) finishTurn(true);
   else beginHuman([]);
 }
 
+/** Sit down at an online table whose game has begun. */
+function sit(seat, room) {
+  leaveTable();
+  app.online = new Online(app, seat, room);
+  keepSeat({ ...seat, with: room.seats.filter((s) => s.id !== seat.id).map((s) => s.name).join(', ') });
+  if (q.get('table')) window.history.replaceState(null, '', location.pathname);
+  open(app.online.build());
+  carryOn();
+  app.online.poll();
+}
+
+/** Stop following an online table (the seat stays ours). */
+function leaveTable() {
+  app.online?.destroy();
+  app.online = null;
+}
+
+/** Another copy of the same game takes this one's place (the table had moved on). */
+function swap(game) {
+  const { cx, cy, ppt } = app.view;
+  open(game, { cx, cy, ppt });
+  carryOn();
+}
+
+function carryOn() {
+  app.ui.refresh();
+  if (app.game.over) app.ui.gameOver();
+  else if (!app.online || app.online.mine) beginHuman([]);
+  else app.ui.status();
+}
+
 function resume(text) {
+  leaveTable();
   open(loadGame(text));
   app.ui.refresh();
   if (app.game.over) app.ui.gameOver();
@@ -66,7 +103,7 @@ export function savedGame() {
 }
 
 function save() {
-  if (app.demo) return;
+  if (app.demo || app.online) return;
   try {
     if (app.game.over) window.localStorage.removeItem(SAVE);
     else window.localStorage.setItem(SAVE, JSON.stringify(app.game));
@@ -83,12 +120,31 @@ function refreshWorld() {
 
 const g0 = () => app.ui.viewer;
 
+/** The game, noting every command given through it for the online table. */
+function hand(g) {
+  if (!app.online) return g;
+  return new Proxy(g, {
+    get(t, k) {
+      const v = t[k];
+      if (typeof v !== 'function') return v;
+      if (!COMMANDS.includes(k)) return v.bind(t);
+      return (...args) => {
+        const ev = t.run([k, ...args]);
+        app.online.push({ c: [k, ...args] });
+        return ev;
+      };
+    },
+  });
+}
+
+const myTurn = () => !app.game.over && !app.game.me.ai && (!app.online || app.online.mine);
+
 /** Do something in the game as the current player. Returns its events, or null if it was refused. */
 async function act(fn) {
-  if (app.busy || app.game.over || app.game.me.ai) return null;
+  if (app.busy || !myTurn()) return null;
   let ev;
   try {
-    ev = fn(app.game);
+    ev = fn(hand(app.game));
   } catch (e) {
     if (!(e instanceof GameError)) throw e;
     app.ui.toast(e.message);
@@ -107,50 +163,78 @@ async function act(fn) {
   return ev;
 }
 
+/** Show each step of a run of turns; returns the events that opened the present turn, or null if the game was left. */
+async function show(steps) {
+  const g = app.game;
+  const gen = app.gen;
+  let ev = [];
+  let shown = performance.now();
+  let who = 0;
+  for (const step of steps) {
+    if (gen !== app.gen) return null;
+    app.online?.watch(step);
+    if (g.me.id !== who && !g.over) {
+      who = g.me.id;
+      if (g.me.ai) app.ui.turnBanner(g.me);
+    }
+    app.ui.note(ev);
+    ev = [];
+    if (step.some((e) => e.t === 'turn')) {
+      ev = step;
+      continue;
+    }
+    const visible = concerns(step);
+    app.ui.note(step);
+    if (visible) {
+      refreshWorld();
+      playEvents(step, g0().id);
+      await app.view.play(step, { fast: true, follow: visible === 2 });
+      shown = performance.now();
+    } else if (performance.now() - shown > 14) {
+      await frame();
+      shown = performance.now();
+    }
+  }
+  return gen === app.gen ? ev : null;
+}
+
+/** Show a run of turns, then hand over to the person whose turn it is. */
+async function run(steps) {
+  const g = app.game;
+  app.busy = true;
+  const before = myTurn();
+  const ev = await show(steps);
+  if (!ev) return;
+  app.busy = false;
+  if (g.turn !== app.turnSeen) {
+    app.turnSeen = g.turn;
+    app.towns.turn();
+  }
+  refreshWorld();
+  app.ui.turnBanner(null);
+  app.ui.refresh();
+  if (g.over) {
+    app.ui.gameOver();
+    save();
+  } else if (!myTurn()) app.ui.status();
+  else if (!app.online || !before || ev.length) await beginHuman(ev);
+}
+
 /** End the turn, play every computer turn, and hand over to the next person. */
 async function finishTurn(first = false) {
   const g = app.game;
-  const gen = app.gen;
-  if (app.busy || g.over) return;
-  app.busy = true;
+  if (app.busy || g.over || (!first && !myTurn())) return;
   app.ui.select(null);
-  let ev = first ? [] : g.endTurn();
-  while (!g.over && g.me.ai) {
-    const p = g.me;
-    app.ui.turnBanner(p);
-    app.ui.note(ev);
-    let shown = performance.now();
-    for (const step of aiSteps(g)) {
-      if (gen !== app.gen) return;
-      const visible = concerns(step);
-      if (visible) {
-        refreshWorld();
-        app.ui.note(step);
-        playEvents(step, g0().id);
-        await app.view.play(step, { fast: true, follow: visible === 2 });
-        shown = performance.now();
-      } else if (performance.now() - shown > 14) {
-        app.ui.note(step);
-        await frame();
-        shown = performance.now();
-      } else app.ui.note(step);
-      if (g.over) break;
-    }
-    if (gen !== app.gen) return;
-    refreshWorld();
-    if (!g.over) ev = g.endTurn();
-  }
-  app.busy = false;
-  app.towns.turn();
-  refreshWorld();
-  app.ui.turnBanner(null);
-  if (g.over) {
-    app.ui.refresh();
-    app.ui.gameOver();
-    save();
-    return;
-  }
-  await beginHuman(ev);
+  if (!first) app.online?.push({ c: ['endTurn'], h: g.hash() });
+  await run(first ? computers(g) : endOfTurn(g));
+}
+
+/** What the others at the table did. */
+function remote(entries) {
+  const g = app.game;
+  return run((function* all() {
+    for (const e of entries) yield* applyEntry(g, e);
+  })());
 }
 
 /** 2: it touches the people at the screen, 1: it happens in view, 0: neither. */
@@ -158,7 +242,7 @@ function concerns(events) {
   const g = app.game;
   const v = app.view;
   let best = 0;
-  const humans = new Set(g.players.filter((p) => !p.ai).map((p) => p.id));
+  const humans = new Set(app.online ? [app.online.pid] : g.players.filter((p) => !p.ai).map((p) => p.id));
   for (const e of events) {
     if (e.t === 'war' && (humans.has(e.a) || humans.has(e.b))) return 2;
     if ((e.t === 'attack' || e.t === 'occupy' || e.t === 'die') && e.hit && humans.has(e.hit)) return 2;
@@ -175,7 +259,9 @@ function concerns(events) {
 async function beginHuman(ev) {
   const g = app.game;
   const people = g.players.filter((p) => !p.ai && p.alive);
-  if (people.length > 1) await app.ui.passTo(g.me);
+  if (app.online) {
+    if (document.hidden) document.title = 'Your turn · Hearth & Banner';
+  } else if (people.length > 1) await app.ui.passTo(g.me);
   save();
   app.ui.note(ev);
   app.ui.refresh();
@@ -187,7 +273,11 @@ async function beginHuman(ev) {
 
 const frame = () => new Promise((r) => requestAnimationFrame(r));
 
-Object.assign(app, { act, finishTurn, start, resume, savedGame, save, q });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) document.title = 'Hearth & Banner';
+});
+
+Object.assign(app, { act, finishTurn, start, resume, savedGame, save, q, sit, swap, remote, leaveTable, myTurn, status: () => app.ui?.status(), toast: (t) => app.ui?.toast(t) });
 
 // ---------------------------------------------------------------------------
 // Drawing
@@ -308,6 +398,7 @@ window.addEventListener('keydown', (e) => {
 // Behind the title: a small world whose peoples play on their own.
 
 async function backdrop() {
+  leaveTable();
   app.gen++;
   const gen = app.gen;
   app.view?.destroy();
@@ -346,6 +437,7 @@ app.backdrop = backdrop;
 
 setupTitle(app);
 if (!q.get('auto')) backdrop();
+if (q.get('table')) app.invited(q.get('table').toUpperCase());
 if (q.get('auto')) {
   const n = Number(q.get('players') || 4);
   start({

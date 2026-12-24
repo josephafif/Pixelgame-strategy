@@ -1,11 +1,14 @@
-# Static hosting of the client (single player runs in the browser).
-# Multiplayer needs the Node server (npm start), which Netlify does not run.
+# The game is static files; online tables are one function with Netlify Blobs.
 [build]
   command = "node tools/build-static.mjs"
   publish = "dist"
 
 [build.environment]
   NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
 
 [[headers]]
   for = "/*"

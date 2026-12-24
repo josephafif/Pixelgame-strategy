@@ -1,229 +1,215 @@
-// Multiplayer rooms: a lobby, then an authoritative match ticking on the
-// server. Clients send commands; the server validates them through the
-// simulation and streams per-player snapshots back.
+// Online tables. A table keeps who sits where, the options of its game, and
+// the log of everything the players did (see engine/game/replay.js); the
+// browsers work out the world from that. There is no game running here, so
+// the same few requests work from a Netlify function and from the Node server.
+//
+//   GET  /api/rooms                 { ok: true }
+//   POST /api/rooms                 { name, people, size, turns, seats, rivals, difficulty, pace }
+//   GET  /api/rooms/CODE?v=n        the table, and the log from entry n
+//   POST /api/rooms/CODE            { do: 'join' | 'people' | 'start' | 'play' | 'skip' | 'leave', ... }
+//
+// `store` needs get(key) → { data, etag } | null, set(key, data, etag | null)
+// → boolean (false if somebody else wrote first), and may have sweep().
 
-import { randomBytes } from 'node:crypto';
-import { Match, PERSONALITIES } from '../engine/sim/match.js';
-import { TICK } from '../engine/sim/defs.js';
-import { PlayerView, initMessage } from '../engine/net/protocol.js';
-import { saveMatch, loadMatch } from '../engine/sim/persist.js';
+const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const PEOPLES = 8;
+const SIZES = ['tiny', 'small', 'medium', 'large', 'huge'];
+const LEVELS = ['easy', 'normal', 'hard', 'brutal'];
+const TURNS = [50, 80, 120, 0];
+/** How long the others wait before the computer may play somebody's turn (ms). */
+export const PACE = { live: 3 * 60e3, slow: 24 * 3600e3 };
+const MAX_BODY = 64 * 1024;
+const MAX_LOG = 40000;
+const MAX_BATCH = 400;
 
-const SIZES = ['small', 'medium', 'large', 'huge', 'vast'];
-const MAX_PLAYERS = 8;
-const MAX_AIS = 30;
-const SEND_EVERY = 2; // ticks between snapshots (0.2 s)
-export const DEFAULT_AIS = { small: 6, medium: 10, large: 16, huge: 24, vast: 30 };
-const MAX_BACKLOG = 1 << 20;
-
-export function sanitizeName(name) {
-  const s = String(name || '').replace(/[^\p{L}\p{N} _'.-]/gu, '').trim().slice(0, 20);
-  return s || 'Lord';
+class Refused extends Error {
+  constructor(status, message, more = {}) {
+    super(message);
+    this.status = status;
+    this.more = more;
+  }
 }
+const refuse = (status, message, more) => {
+  throw new Refused(status, message, more);
+};
 
-export function sanitizeOpts(o = {}, prev = {}) {
-  const num = (v, d, lo, hi) => (Number.isFinite(Number(v)) ? Math.max(lo, Math.min(hi, Math.round(Number(v)))) : d);
-  const size = SIZES.includes(o.size) ? o.size : prev.size || 'medium';
+const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+const newCode = () => Array.from(random(5), (b) => LETTERS[b % LETTERS.length]).join('');
+const newToken = () => Array.from(random(18), (b) => b.toString(16).padStart(2, '0')).join('');
+const newSeed = () => random(4).reduce((a, b) => a * 256 + b, 0) % 999999 + 1;
+const oneOf = (list, v, fallback) => (list.includes(v) ? v : fallback);
+const between = (v, lo, hi, fallback) => (Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
+const cleanName = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f<>&"]/g, '').trim().slice(0, 18) || 'Someone';
+
+const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
+
+/** What everybody may see of a table: never the tokens. */
+function view(room, from, now) {
+  const at = Math.max(0, Math.min(from, room.log.length));
   return {
-    seed: num(o.seed ?? prev.seed, prev.seed ?? Math.floor(Math.random() * 1e6), 1, 2 ** 31 - 1),
-    size,
-    ais: num(o.ais ?? prev.ais, prev.ais ?? DEFAULT_AIS[size], 0, MAX_AIS),
-    placementTime: num(o.placementTime ?? prev.placementTime, prev.placementTime ?? 20, 10, 120),
-    timeLimit: num(o.timeLimit ?? prev.timeLimit, prev.timeLimit ?? 60, 5, 180),
-    difficulty: ['easy', 'normal', 'hard'].includes(o.difficulty) ? o.difficulty : prev.difficulty || 'normal',
+    code: room.code,
+    started: room.started,
+    set: room.set,
+    seats: room.seats.map((s) => ({ id: s.id, name: s.name, people: s.people, gone: !!s.gone })),
+    opts: room.opts,
+    v: room.log.length,
+    from: at,
+    log: room.log.slice(at),
+    idle: now - room.at,
+    pace: PACE[room.set.pace],
   };
 }
 
-export class Room {
-  constructor(code, hostClient, opts) {
-    this.code = code;
-    this.host = hostClient.id;
-    this.opts = sanitizeOpts(opts);
-    this.members = []; // { client, name, token, kid, online }
-    this.match = null;
-    this.views = new Map();
-    this.timer = null;
-    this.ticks = 0;
-    this.created = Date.now();
-    this.lastActive = Date.now();
-  }
-
-  /** Everything needed to bring the room back after a restart. */
-  toSave() {
-    return {
-      format: 'realmwright-room',
-      version: 1,
-      code: this.code,
-      opts: this.opts,
-      created: this.created,
-      members: this.members.map((m) => ({ name: m.name, token: m.token, kid: m.kid })),
-      match: saveMatch(this.match),
-    };
-  }
-
-  /** A room restored from disk: everyone is away and the match is paused until someone returns. */
-  static fromSave(data) {
-    if (!data || data.format !== 'realmwright-room' || data.version !== 1) throw new Error('not a room save');
-    const room = Object.create(Room.prototype);
-    room.code = data.code;
-    room.host = null;
-    room.opts = sanitizeOpts(data.opts);
-    room.members = data.members.map((m) => ({ client: null, name: sanitizeName(m.name), token: String(m.token), kid: m.kid | 0, online: false }));
-    room.match = loadMatch(data.match);
-    room.views = new Map();
-    room.timer = null;
-    room.ticks = 0;
-    room.created = data.created || Date.now();
-    room.lastActive = Date.now();
-    room.restored = true;
-    return room;
-  }
-
-  get paused() {
-    return !!this.match && !this.timer;
-  }
-
-  resume() {
-    if (this.timer || !this.match) return;
-    this.timer = setInterval(() => this.tick(), TICK * 1000);
-  }
-
-  get phase() {
-    return this.match ? this.match.state.phase : 'lobby';
-  }
-
-  info() {
-    return {
-      code: this.code,
-      phase: this.phase,
-      host: this.members.find((m) => m.client && m.client.id === this.host)?.name || '?',
-      players: this.members.map((m) => ({ name: m.name, kid: m.kid, online: m.online, host: m.client && m.client.id === this.host })),
-      opts: this.opts,
-    };
-  }
-
-  broadcastLobby() {
-    const msg = { t: 'lobby', room: this.info() };
-    for (const m of this.members) if (m.online) m.client.ws.send(msg);
-  }
-
-  /** Join (or rejoin with a token). Returns the member or an error string. */
-  add(client, name, token) {
-    this.lastActive = Date.now();
-    const existing = token && this.members.find((m) => m.token === token);
-    if (existing) {
-      existing.client = client;
-      existing.online = true;
-      client.room = this;
-      client.member = existing;
-      client.ws.send({ t: 'joined', code: this.code, token: existing.token, kid: existing.kid });
-      if (this.match) {
-        this.sendInit(existing);
-        this.resume(); // a restored match waits for its first returning player
-      } else this.broadcastLobby();
-      return existing;
-    }
-    if (this.match) {
-      // Late arrivals watch as spectators.
-      const m = { client, name: sanitizeName(name), token: randomBytes(12).toString('hex'), kid: -1, online: true };
-      this.members.push(m);
-      client.room = this;
-      client.member = m;
-      client.ws.send({ t: 'joined', code: this.code, token: m.token, kid: -1 });
-      this.sendInit(m);
-      return m;
-    }
-    if (this.members.length >= MAX_PLAYERS) return 'The room is full.';
-    const m = { client, name: sanitizeName(name), token: randomBytes(12).toString('hex'), kid: -1, online: true };
-    this.members.push(m);
-    client.room = this;
-    client.member = m;
-    client.ws.send({ t: 'joined', code: this.code, token: m.token, kid: -1 });
-    this.broadcastLobby();
-    return m;
-  }
-
-  remove(client) {
-    const m = this.members.find((q) => q.client === client);
-    if (!m) return;
-    m.online = false;
-    if (!this.match) {
-      this.members = this.members.filter((q) => q !== m);
-      if (client.id === this.host && this.members.length) this.host = this.members[0].client.id;
-      this.broadcastLobby();
-    }
-  }
-
-  setOpts(client, opts) {
-    if (client.id !== this.host || this.match) return 'Only the host can change settings before the start.';
-    this.opts = sanitizeOpts(opts, this.opts);
-    this.broadcastLobby();
-    return null;
-  }
-
-  start(client) {
-    if (client.id !== this.host) return 'Only the host can start the match.';
-    if (this.match) return 'Already started.';
-    const humans = this.members.filter((m) => m.online);
-    const players = humans.map((m) => ({ name: m.name }));
-    const total = Math.min(MAX_PLAYERS + MAX_AIS, players.length + this.opts.ais);
-    for (let i = players.length; i < total; i++) players.push({ ai: true, personality: PERSONALITIES[i % 3] });
-    this.match = new Match({ seed: this.opts.seed, size: this.opts.size, players, placementTime: this.opts.placementTime, timeLimit: this.opts.timeLimit * 60, difficulty: this.opts.difficulty });
-    humans.forEach((m, k) => {
-      m.kid = k;
-    });
-    for (const m of this.members) if (m.online) this.sendInit(m);
-    this.resume();
-    return null;
-  }
-
-  sendInit(m) {
-    const view = new PlayerView(this.match, m.kid);
-    this.views.set(m, view);
-    m.client.ws.send(initMessage(this.match, m.kid));
-    for (const msg of view.messages(true)) m.client.ws.send(msg);
-  }
-
-  command(client, cmd) {
-    const m = this.members.find((q) => q.client === client);
-    if (!m || !this.match || m.kid < 0) return 'You are not playing in this match.';
-    this.lastActive = Date.now();
-    this.match.command(m.kid, cmd);
-    return null;
-  }
-
-  tick() {
-    const match = this.match;
-    const t0 = performance.now();
-    match.step();
-    this.ticks++;
-    this.stepMs = performance.now() - t0;
-    if (this.ticks % SEND_EVERY !== 0) return;
-    for (const m of this.members) {
-      if (!m.online || !m.client.ws.open) continue;
-      if (m.client.ws.backlog > MAX_BACKLOG) continue; // slow client: skip a frame
-      const view = this.views.get(m);
-      if (!view) continue;
-      for (const msg of view.messages()) m.client.ws.send(msg);
-    }
-  }
-
-  idle() {
-    const online = this.members.some((m) => m.online);
-    return !online && Date.now() - this.lastActive > 10 * 60 * 1000;
-  }
-
-  close() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-  }
+function freePeople(room, wanted, but = null) {
+  const taken = new Set(room.seats.filter((s) => s !== but).map((s) => s.people));
+  if (!taken.has(wanted)) return wanted;
+  for (let k = 0; k < PEOPLES; k++) if (!taken.has(k)) return k;
+  return 0;
 }
 
-export function roomCode(existing) {
-  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  for (;;) {
-    let c = '';
-    const b = randomBytes(5);
-    for (let i = 0; i < 5; i++) c += A[b[i] % A.length];
-    if (!existing.has(c)) return c;
+/** The game's options once everybody who will come has come: empty chairs go to the computer. */
+function begin(room) {
+  const { set } = room;
+  const players = room.seats.map((s) => ({ people: s.people, ai: false, by: s.name }));
+  const taken = new Set(players.map((p) => p.people));
+  const total = Math.min(PEOPLES, Math.max(2, set.seats + set.rivals));
+  for (let k = 0; players.length < total; k = (k + 1) % PEOPLES) {
+    if (taken.has(k)) continue;
+    taken.add(k);
+    players.push({ people: k, ai: true, difficulty: set.difficulty });
+  }
+  room.opts = { seed: newSeed(), size: set.size, turns: set.turns, players };
+  room.started = true;
+}
+
+/** An entry as it goes in the log, or null if it makes no sense. */
+function entry(p, e) {
+  if (!e || !Array.isArray(e.c) || !e.c.length || e.c.length > 5) return null;
+  if (e.c.some((a) => !(typeof a === 'boolean' || (typeof a === 'number' && Number.isFinite(a)) || (typeof a === 'string' && a.length <= 24)))) return null;
+  const out = { p, c: e.c };
+  if (Number.isInteger(e.h)) out.h = e.h;
+  if (typeof e.k === 'string' && e.k.length <= 12) out.k = e.k;
+  return out;
+}
+
+async function create(body, store, now) {
+  const set = {
+    size: oneOf(SIZES, body.size, 'small'),
+    turns: oneOf(TURNS, body.turns, 80),
+    seats: between(body.seats, 2, PEOPLES, 2),
+    rivals: 0,
+    difficulty: oneOf(LEVELS, body.difficulty, 'normal'),
+    pace: oneOf(Object.keys(PACE), body.pace, 'live'),
+  };
+  set.rivals = between(body.rivals, 0, PEOPLES - set.seats, 0);
+  const seat = { name: cleanName(body.name), people: between(body.people, 0, PEOPLES - 1, 0), id: newCode(), token: newToken() };
+  for (let tries = 0; tries < 8; tries++) {
+    const code = newCode();
+    const room = { code, set, started: false, opts: null, seats: [seat], log: [], made: now, at: now };
+    if (await store.set(code, room, null)) return json(200, { ...view(room, 0, now), token: seat.token, id: seat.id });
+  }
+  return refuse(503, 'No free table just now. Try again.');
+}
+
+/** Change a table; `fn(room)` returns extra fields for the answer. Tried again if somebody else wrote first. */
+async function change(code, store, now, from, fn) {
+  for (let tries = 0; tries < 6; tries++) {
+    const got = await store.get(code);
+    if (!got) refuse(404, 'There is no such table.');
+    const room = got.data;
+    const more = fn(room);
+    room.at = now;
+    if (await store.set(code, room, got.etag)) return json(200, { ...view(room, from ?? room.log.length, now), ...more });
+  }
+  return refuse(503, 'The table is busy. Try again.');
+}
+
+function act(room, body, now) {
+  const k = room.seats.findIndex((s) => s.token === body.token && typeof body.token === 'string');
+  if (body.do === 'join') {
+    if (k >= 0) return { token: room.seats[k].token, id: room.seats[k].id };
+    if (room.started) refuse(409, 'That game has already begun.');
+    if (room.seats.length >= room.set.seats) refuse(409, 'Every chair at that table is taken.');
+    const seat = { name: cleanName(body.name), people: 0, id: newCode(), token: newToken() };
+    seat.people = freePeople(room, between(body.people, 0, PEOPLES - 1, 0));
+    room.seats.push(seat);
+    return { token: seat.token, id: seat.id };
+  }
+  if (k < 0) refuse(403, 'You have no chair at that table.');
+  if (body.do === 'people') {
+    if (room.started) refuse(409, 'That game has already begun.');
+    room.seats[k].people = freePeople(room, between(body.people, 0, PEOPLES - 1, 0), room.seats[k]);
+    return {};
+  }
+  if (body.do === 'start') {
+    if (room.started) return {};
+    if (k !== 0) refuse(403, 'The one who set the table begins the game.');
+    begin(room);
+    return {};
+  }
+  if (body.do === 'leave') {
+    if (!room.started) {
+      room.seats.splice(k, 1);
+      if (!room.seats.length) room.closed = true;
+      return {};
+    }
+    if (!room.seats[k].gone) {
+      room.seats[k].gone = true;
+      room.log.push({ p: k + 1, leave: 1 });
+    }
+    return {};
+  }
+  if (!room.started) refuse(409, 'The game has not begun.');
+  if (body.at !== room.log.length) refuse(409, 'The game has moved on.', { v: room.log.length, moved: true });
+  if (room.log.length > MAX_LOG) refuse(409, 'This game has gone on for too long.');
+  if (body.do === 'skip') {
+    if (now - room.at < PACE[room.set.pace]) refuse(409, 'Give them a little longer.');
+    room.log.push({ skip: 1, by: k + 1 });
+    return {};
+  }
+  if (body.do === 'play') {
+    if (!Array.isArray(body.log) || !body.log.length || body.log.length > MAX_BATCH) refuse(400, 'Nothing to play.');
+    const list = body.log.map((e) => entry(k + 1, e));
+    if (list.includes(null)) refuse(400, 'That is not a move.');
+    room.log.push(...list);
+    return {};
+  }
+  return refuse(400, 'What should happen?');
+}
+
+/** Answer a web-standard Request about tables with a Response. */
+export async function handleRooms(request, store, now = Date.now()) {
+  try {
+    const url = new URL(request.url);
+    const code = (url.pathname.match(/\/api\/rooms\/([A-Za-z]{5})\/?$/) || [])[1]?.toUpperCase();
+    if (!code && !/\/api\/rooms\/?$/.test(url.pathname)) refuse(404, 'There is no such table.');
+    if (request.method === 'GET') {
+      if (!code) return json(200, { ok: true });
+      const got = await store.get(code);
+      if (!got || got.data.closed) refuse(404, 'There is no such table.');
+      return json(200, view(got.data, Number(url.searchParams.get('v')) || 0, now));
+    }
+    if (request.method !== 'POST') refuse(405, 'Ask with GET or POST.');
+    const text = await request.text();
+    if (text.length > MAX_BODY) refuse(413, 'That is too much at once.');
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      refuse(400, 'That cannot be read.');
+    }
+    if (!body || typeof body !== 'object') refuse(400, 'That cannot be read.');
+    if (!code) {
+      const res = await create(body, store, now);
+      await store.sweep?.(now);
+      return res;
+    }
+    return await change(code, store, now, Number.isInteger(body.at) ? body.at : null, (room) => {
+      if (room.closed) refuse(404, 'There is no such table.');
+      return act(room, body, now);
+    });
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    return json(e.status, { error: e.message, ...e.more });
   }
 }

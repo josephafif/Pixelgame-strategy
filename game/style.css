@@ -51,8 +51,8 @@ h1, h2, h3 { font-family: var(--caps); font-weight: 400; margin: 0; }
 .card h1 { font-size: clamp(38px, 11vw, 58px); color: var(--gold-2); line-height: 1; text-shadow: 0 3px 0 rgba(0,0,0,.4); }
 .card .sub { font-style: italic; color: var(--soft); margin: 10px 0 18px; }
 #home { display: grid; gap: 10px; justify-items: stretch; max-width: 280px; margin: 0 auto; }
-#setup { text-align: left; display: grid; gap: 14px; }
-#setup h3 { font-size: 17px; color: var(--gold); margin-bottom: 6px; }
+#setup:not([hidden]), #online:not([hidden]) { text-align: left; display: grid; gap: 14px; }
+#setup h3, #online h3 { font-size: 17px; color: var(--gold); margin-bottom: 6px; }
 .peoples { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
 .people { background: rgba(246,226,180,.06); border: 0; border-radius: 8px; padding: 8px 4px; text-align: center; line-height: 1.15; }
 .people canvas { width: 40px; height: 40px; image-rendering: pixelated; display: block; margin: 0 auto 2px; }
@@ -62,6 +62,23 @@ h1, h2, h3 { font-family: var(--caps); font-weight: 400; margin: 0; }
 .seg button.on { background: rgba(232,196,106,.9); color: #241a14; }
 .setup-actions { display: flex; gap: 10px; }
 .setup-actions .btn:last-child { flex: 1; }
+.field { display: grid; gap: 6px; }
+.field span { color: var(--gold); font-size: 17px; }
+#online input { width: 100%; min-width: 0; min-height: 44px; padding: 8px 12px; font-size: 17px; border: 0; border-radius: 8px; background: rgba(246,226,180,.09); box-shadow: inset 0 0 0 1px var(--line); }
+#online input::placeholder { color: var(--soft); opacity: .7; }
+.join { display: flex; gap: 8px; }
+#on-code { letter-spacing: .28em; text-transform: uppercase; }
+.mine { display: grid; gap: 6px; }
+.row-btn { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.row-btn b { letter-spacing: .16em; }
+.row-btn small { color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.err { margin: 0; min-height: 0; }
+.err:empty { display: none; }
+.code-box { display: grid; gap: 6px; justify-items: center; }
+.code { font-size: 38px; letter-spacing: .24em; margin-right: -.24em; color: var(--gold); line-height: 1.1; user-select: all; }
+.pl.empty .dot { background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+.people-seg button { flex: 1 1 22%; padding: 9px 4px; }
+.people-seg button:disabled { opacity: .35; }
 
 /* Top bar ------------------------------------------------------------------ */
 #ui { position: fixed; inset: 0; z-index: 10; pointer-events: none; }

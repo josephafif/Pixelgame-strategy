@@ -3,6 +3,7 @@
 import { PEOPLES, MAP_SIZES, DIFFICULTY } from '../../engine/game/defs.js';
 import { unitSprite } from '../render/units.js';
 import { howTo, openModal } from './dialogs.js';
+import { setupLobby } from './lobby.js';
 
 const $ = (id) => document.getElementById(id);
 const SIZE_NAMES = { tiny: 'Tiny', small: 'Small', medium: 'Medium', large: 'Large', huge: 'Huge' };
@@ -11,9 +12,13 @@ const LENGTHS = [[50, 'Short'], [80, 'Normal'], [120, 'Long'], [0, 'Until one ru
 const pick = { people: 0, size: 'small', rivals: 2, humans: 1, difficulty: 'normal', turns: 80 };
 
 export function setupTitle(app) {
+  const show = (which) => {
+    for (const id of ['home', 'setup', 'online']) $(id).hidden = id !== which;
+    $('screen').scrollTop = 0;
+  };
   const home = () => {
-    $('home').hidden = false;
-    $('setup').hidden = true;
+    show('home');
+    lobby?.stop();
     $('btn-continue').hidden = !app.savedGame();
   };
   app.home = () => {
@@ -22,7 +27,11 @@ export function setupTitle(app) {
     home();
     app.backdrop();
   };
+  let lobby = null;
   home();
+  lobby = setupLobby({ show, back: home, sit: app.sit });
+  app.invited = lobby.join;
+  $('btn-online').addEventListener('click', () => lobby.front());
   $('btn-continue').addEventListener('click', () => {
     const text = app.savedGame();
     try {
@@ -32,8 +41,7 @@ export function setupTitle(app) {
     }
   });
   $('btn-new').addEventListener('click', () => {
-    $('home').hidden = true;
-    $('setup').hidden = false;
+    show('setup');
     form(app);
   });
   $('btn-how').addEventListener('click', () => howTo());

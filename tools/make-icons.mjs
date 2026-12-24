@@ -1,6 +1,6 @@
 // App icons for the installable web app (PWA), drawn as pixel art on a
 // 32×32 grid and scaled up with whole pixels: a keep with a red banner on a
-// green hill, in a parchment-ringed seal. Writes client/icons/.
+// green hill, in a parchment-ringed seal. Writes game/icons/.
 // Usage: node tools/make-icons.mjs
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { writePng } from './png.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const out = join(root, 'client', 'icons');
+const out = join(root, 'game', 'icons');
 mkdirSync(out, { recursive: true });
 
 const N = 32;

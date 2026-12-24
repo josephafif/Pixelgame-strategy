@@ -3,7 +3,7 @@
 
 import { unitSprite } from '../render/units.js';
 import { LANDMARK, WONDER_ART } from '../render/towns.js';
-import { buildingSprite, CLIMATES } from '../../civ/render/buildings.js';
+import { buildingSprite, CLIMATES } from '../../art/buildings.js';
 import { IMP } from '../../engine/game/defs.js';
 
 const cache = new Map();

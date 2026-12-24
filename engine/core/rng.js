@@ -2,6 +2,23 @@
 // choice must be reproducible from the match seed so that the server, the
 // single-player worker and the tests all agree.
 
+/**
+ * e^x for x <= 0 from plain arithmetic only. Math.exp may differ in the last
+ * digit between browsers, and two players must grow the very same world.
+ */
+export function expNeg(x) {
+  if (x < -40) return 0;
+  let n = 0;
+  let r = x;
+  while (r < -0.5) {
+    r /= 2;
+    n++;
+  }
+  let v = 1 + r * (1 + (r / 2) * (1 + (r / 3) * (1 + (r / 4) * (1 + (r / 5) * (1 + (r / 6) * (1 + r / 7))))));
+  while (n-- > 0) v *= v;
+  return v;
+}
+
 /** 32-bit integer mix (a variant of the murmur3 finalizer). */
 export function mix32(h) {
   h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);

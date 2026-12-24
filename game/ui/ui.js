@@ -56,12 +56,13 @@ export class UI {
   /** The person at the screen: the current player if human, else the last one who was. */
   get viewer() {
     const g = this.g;
+    if (this.app.online) return g.player(this.app.online.pid);
     if (!g.me.ai) this._viewer = g.me.id;
     return this._viewer ? g.player(this._viewer) : g.players.find((p) => !p.ai) || g.me;
   }
 
   get myTurn() {
-    return !this.app.busy && !this.g.over && !this.g.me.ai;
+    return !this.app.busy && this.app.myTurn();
   }
 
   // -------------------------------------------------------------------------
@@ -153,8 +154,8 @@ export class UI {
 
   select(sel) {
     this.sel = sel;
-    if (sel?.city) this.tab = this.g.city(sel.city)?.owner === this.g.me.id ? this.tab : 'info';
-    if (this.tab === 'info' && this.g.city(sel?.city)?.owner === this.g.me.id) this.tab = 'train';
+    if (sel?.city) this.tab = this.g.city(sel.city)?.owner === this.viewer.id ? this.tab : 'info';
+    if (this.tab === 'info' && this.g.city(sel?.city)?.owner === this.viewer.id) this.tab = 'train';
     this.refresh();
     this.keepClear();
   }
@@ -203,7 +204,7 @@ export class UI {
     play('tap');
     if (this.sel?.unit && this.myTurn) {
       const u = g.unit(this.sel.unit);
-      if (u && u.owner === g.me.id) {
+      if (u && u.owner === this.viewer.id) {
         if (v.targets.some((q) => q.x === t.x && q.y === t.y)) return this.order((q) => q.attack(u.id, t.x, t.y), u.id);
         if (v.reach?.get(t.i)?.end) return this.order((q) => q.move(u.id, t.x, t.y), u.id);
       }
@@ -218,7 +219,7 @@ export class UI {
     const same = here.findIndex((h) => (h.unit && h.unit === this.sel?.unit) || (h.city && h.city === this.sel?.city) || (h.tile !== undefined && h.tile === this.sel?.tile));
     if (same >= 0 && here.length === 1) return this.select(null);
     // A unit that is spent makes way for the city it stands in.
-    if (same < 0 && u && c && u.owner === g.me.id && u.mp <= 0) return this.select({ city: c.id });
+    if (same < 0 && u && c && u.owner === this.viewer.id && u.mp <= 0) return this.select({ city: c.id });
     return this.select(here[(same + 1) % here.length]);
   }
 
@@ -238,8 +239,8 @@ export class UI {
 
   idleUnits() {
     const g = this.g;
-    if (g.me.ai || g.over) return [];
-    return g.unitsOf(g.me.id).filter((u) => u.mp > 0 && !u.moved && !u.acted && !u.guard);
+    if (!this.app.myTurn() || g.over) return [];
+    return g.unitsOf(this.viewer.id).filter((u) => u.mp > 0 && !u.moved && !u.acted && !u.guard);
   }
 
   nextUnit() {
@@ -282,7 +283,7 @@ export class UI {
     const p = g.player(u.owner);
     const def = UNIT_CLASSES[u.cls];
     const i = u.y * g.W + u.x;
-    const mine = u.owner === g.me.id && !g.me.ai;
+    const mine = u.owner === this.viewer.id && this.app.myTurn();
     const city = g.cityAt(i);
     const cover = city && city.owner === u.owner ? (city.buildings.includes('walls') ? 'behind walls' : 'in the city') : u.embarked ? 'afloat' : TERRAIN[g.terrain[i]].name.toLowerCase();
     let h = this.head(unitPic(u.cls, u.age, p.color, u.embarked && !def.naval), `${g.unitName(u)}${u.vet ? ' ★' : ''}`, `${esc(p.name)} · ${cover}`, p.color);
@@ -300,9 +301,9 @@ export class UI {
       b.push(`<button class="btn go" data-a="found" ${why ? 'disabled' : ''}>Found a city</button>`);
       if (why) h += `<p class="muted small" style="margin:8px 0 0">${why}</p>`;
     }
-    if (u.age < g.me.age && city && city.owner === u.owner) {
-      const cost = upgradeCost(u.cls, u.age, g.me.age);
-      b.push(`<button class="btn primary" data-a="upgrade" ${g.me.coins < cost ? 'disabled' : ''}>Become ${UNIT_NAMES[u.cls][g.me.age]} · ${coin} ${cost}</button>`);
+    if (u.age < this.viewer.age && city && city.owner === u.owner) {
+      const cost = upgradeCost(u.cls, u.age, this.viewer.age);
+      b.push(`<button class="btn primary" data-a="upgrade" ${this.viewer.coins < cost ? 'disabled' : ''}>Become ${UNIT_NAMES[u.cls][this.viewer.age]} · ${coin} ${cost}</button>`);
     }
     if (g.imp[i] && g.owner[i] && g.atWar(u.owner, g.owner[i]) && !u.acted) b.push('<button class="btn primary" data-a="pillage">Pillage · +2 coins</button>');
     if (!u.moved && !u.acted) b.push(u.guard ? '<button class="btn" data-a="wake">Wake</button>' : `<button class="btn" data-a="guard" title="Stay here until woken. Resting heals and digs in.">${u.hp < u.maxHp ? 'Rest and heal' : 'Stand guard'}</button>`);
@@ -315,8 +316,8 @@ export class UI {
   /** How things stand with another people, and the way to war. */
   stance(p) {
     const g = this.g;
-    if (g.me.ai || p.id === g.me.id) return '';
-    if (g.atWar(g.me.id, p.id)) return `<div class="foe">You are at war with the ${esc(p.name)}.</div>`;
+    if (!this.app.myTurn() || p.id === this.viewer.id) return '';
+    if (g.atWar(this.viewer.id, p.id)) return `<div class="foe">You are at war with the ${esc(p.name)}.</div>`;
     return `<div class="foe">You are at peace with the ${esc(p.name)}. Their land is closed to your army.<div class="row"><button class="btn primary" data-a="war" data-k="${p.id}">Declare war</button></div></div>`;
   }
 
@@ -330,7 +331,7 @@ export class UI {
     const pic = cityPic(p ? p.age : 0, cl, color, { capital: c.capital, village: c.village });
     if (!p) return this.head(pic, esc(c.name), 'A free village', color) + '<p class="muted" style="margin:10px 0 0">March a unit in and hold it until your next turn: the village joins your people.</p>';
     const sub = `${esc(p.name)}${c.capital ? ' · capital' : ''} · size ${c.size}`;
-    if (c.owner !== g.me.id || g.me.ai) {
+    if (c.owner !== this.viewer.id || !this.app.myTurn()) {
       const guard = g.unitAt(c.x, c.y);
       const what = [...c.buildings.map((b) => BUILDINGS[b].name), ...c.wonders.map((w) => WONDERS[w].name)].join(', ');
       return `${this.head(pic, esc(c.name), sub, color)}<div class="stats"><span>Guarded by <b>${guard ? g.unitName(guard) : 'no one'}</b></span></div>${what ? `<p class="muted small" style="margin:8px 0 0">${what}</p>` : ''}${this.stance(p)}`;
@@ -350,14 +351,14 @@ export class UI {
   }
 
   item({ a, k, pic, name, text, cost, off = '', done = false }) {
-    const p = this.g.me;
+    const p = this.viewer;
     const poor = !done && !off && p.coins < cost;
     return `<button class="item" data-a="${a}" data-k="${k}" ${off || done || poor ? 'disabled' : ''}><img class="p" src="${pic}" alt=""><span>${name}<small>${off || text}</small></span><span class="cost${done ? ' done' : poor ? ' bad' : ''}">${done ? 'Built' : `${coin} ${cost}`}</span></button>`;
   }
 
   trainItems(c) {
     const g = this.g;
-    const p = g.me;
+    const p = this.viewer;
     const full = !!g.unitAt(c.x, c.y) && g.musterTile(c) < 0;
     const done = c.trained === g.turn;
     const free = freeUnits(g.citiesOf(p.id).length) - g.unitsOf(p.id).filter((u) => !UNIT_CLASSES[u.cls].settler).length;
@@ -381,7 +382,7 @@ export class UI {
 
   buildItems(c, cl) {
     const g = this.g;
-    const p = g.me;
+    const p = this.viewer;
     const rows = [];
     for (const [k, b] of Object.entries(BUILDINGS)) {
       const done = c.buildings.includes(k);
@@ -395,7 +396,7 @@ export class UI {
 
   wonderItems(c, cl) {
     const g = this.g;
-    const p = g.me;
+    const p = this.viewer;
     let h = '';
     for (const [k, w] of Object.entries(WONDERS)) {
       const at = g.wonders[k] ? g.city(g.wonders[k]) : null;
@@ -425,17 +426,17 @@ export class UI {
     const pic = imp ? improvementPic(imp, p ? p.age : 0, cl, p ? p.color : NEUTRAL_COLOR) : kinds.length ? improvementPic(kinds[0], 0, cl, p ? p.color : NEUTRAL_COLOR) : isWater(t) ? improvementPic(IMP.FISHING, 0, cl, NEUTRAL_COLOR) : improvementPic(IMP.MINE, 0, cl, NEUTRAL_COLOR);
     let h = this.head(pic, `${def.name}${res ? ` · ${res.name}` : ''}`, `${p ? esc(p.name) : 'Free land'}${facts.length ? ` · ${facts.join(' · ')}` : ''}`, p?.color);
     if (imp) h += `<p style="margin:10px 0 0">${IMPROVEMENTS[imp].name}${g.pending[i] ? ', ready next turn' : ''}. <span class="muted">${IMPROVEMENTS[imp].text}</span></p>`;
-    else if (o && o === g.me.id && !g.me.ai) {
+    else if (o && o === this.viewer.id && this.app.myTurn()) {
       const rows = kinds.map((k) => {
         const d = IMPROVEMENTS[k];
-        return this.item({ a: 'improve', k, pic: improvementPic(k, g.me.age, cl, g.me.color), name: d.name, text: d.text, cost: d.cost, off: g.canImprove(o, i, k) || '' });
+        return this.item({ a: 'improve', k, pic: improvementPic(k, this.viewer.age, cl, this.viewer.color), name: d.name, text: d.text, cost: d.cost, off: g.canImprove(o, i, k) || '' });
       });
       const c = g.city(g.claim[i]);
       if (rows.length) {
         h += `<div class="items" style="margin-top:10px">${rows.join('')}</div>`;
         if (c && g.improvedCount(c) >= workers(c.size)) h += `<p class="muted small" style="margin:6px 2px 0">${esc(c.name)} already works all the land its people can. It will need to grow first.</p>`;
       }
-    } else if (p && o !== g.me.id) h += this.stance(p);
+    } else if (p && o !== this.viewer.id) h += this.stance(p);
     return h;
   }
 
@@ -544,7 +545,7 @@ export class UI {
       const cities = g.citiesOf(p.id).length;
       const war = p.id !== me.id && me.rel[p.id] === 'war';
       const other = g.players.filter((q) => q.alive && q !== p && q !== me && p.rel[q.id] === 'war').map((q) => esc(q.name));
-      const line = p.alive ? `${AGES[p.age].name} · ${cities} cit${cities === 1 ? 'y' : 'ies'} · ${g.unitsOf(p.id).length} units${other.length ? ` · at war with ${other.join(', ')}` : ''}` : 'Fallen';
+      const line = p.alive ? `${p.by && !p.ai ? `${esc(p.by)} · ` : ''}${AGES[p.age].name} · ${cities} cit${cities === 1 ? 'y' : 'ies'} · ${g.unitsOf(p.id).length} units${other.length ? ` · at war with ${other.join(', ')}` : ''}` : 'Fallen';
       const btn = p.id === me.id || !p.alive || !this.myTurn ? '' : war ? `<button class="btn" data-m="peace:${p.id}">Offer peace</button>` : `<button class="btn primary" data-m="war:${p.id}">Declare war</button>`;
       h += `<div class="pl"><i class="dot" style="background:${p.color}"></i><span><b class="${war ? 'bad' : ''}">${esc(p.name)}${p.id === me.id ? ' (you)' : war ? ' · at war' : ''}</b><small>${line}</small></span><span style="text-align:right"><b class="gold">${p.score}</b>${btn ? `<div style="margin-top:4px">${btn}</div>` : ''}</span></div>`;
     }
@@ -575,7 +576,7 @@ export class UI {
   async askRewards() {
     await this.askPeace();
     const g = this.g;
-    if (g.me.ai || g.over) return;
+    if (!this.app.myTurn()) return;
     for (const c of g.citiesOf(g.me.id)) {
       if (!c.choice) continue;
       this.app.view.lookAt(c.x, c.y);
@@ -604,6 +605,20 @@ export class UI {
     return openModal(`<div style="text-align:center;padding:20px 0"><h2>${esc(p.name)}</h2><p>It is your turn. Take the screen.</p><button class="btn primary big" data-m="go">Begin turn ${this.g.turn}</button></div>`, { sticky: true });
   }
 
+  /** Online: whom we wait for, whether the connection holds, and a way on if they are gone. */
+  status() {
+    const o = this.app.online;
+    if (!o || this.app.busy) return;
+    const g = this.g;
+    const b = $('banner');
+    const p = g.me;
+    b.hidden = g.over || (o.mine && !o.offline);
+    if (b.hidden) return;
+    b.innerHTML = o.offline ? '<i class="dot" style="background:#e06a54"></i> No connection. Trying again' : `<i class="dot" style="background:${p.color}"></i> Waiting for ${esc(p.by || p.name)}${o.maySkip ? ' <button class="btn" id="btn-skip">Let the computer play this turn</button>' : ''}`;
+    const s = $('btn-skip');
+    if (s) s.onclick = () => o.skip();
+  }
+
   turnBanner(p) {
     const b = $('banner');
     b.hidden = !p;
@@ -615,11 +630,11 @@ export class UI {
   gameOver() {
     const g = this.g;
     const w = g.player(g.over.winner);
-    const won = w && !w.ai;
+    const won = w && (this.app.online ? w.id === this.app.online.pid : !w.ai);
     const list = [...g.players].sort((a, b) => b.score - a.score);
-    return openModal(`<h2>${won ? (g.players.filter((p) => !p.ai).length > 1 ? `The ${esc(w.name)} win` : 'Victory') : w ? `The ${esc(w.name)} win` : 'The end'}</h2>
+    return openModal(`<h2>${won ? (!this.app.online && g.players.filter((p) => !p.ai).length > 1 ? `The ${esc(w.name)} win` : 'Victory') : w ? `The ${esc(w.name)} win` : 'The end'}</h2>
       <p>${g.over.reason === 'conquest' ? `The ${esc(w.name)} are the last people standing.` : `After ${g.opts.turns} turns the ${esc(w?.name || '')} stand first in glory.`}</p>
-      <div class="peoples-list">${list.map((p, k) => `<div class="pl"><i class="dot" style="background:${p.color}"></i><span>${k + 1}. ${esc(p.name)}<small>${p.alive ? `${AGES[p.age].name} · ${g.citiesOf(p.id).length} cities · ${p.kills} victories in battle` : 'Fallen'}</small></span><b class="gold">${p.score}</b></div>`).join('')}</div>
+      <div class="peoples-list">${list.map((p, k) => `<div class="pl"><i class="dot" style="background:${p.color}"></i><span>${k + 1}. ${esc(p.name)}${p.by && !p.ai ? ` (${esc(p.by)})` : ''}<small>${p.alive ? `${AGES[p.age].name} · ${g.citiesOf(p.id).length} cities · ${p.kills} victories in battle` : 'Fallen'}</small></span><b class="gold">${p.score}</b></div>`).join('')}</div>
       <div class="row"><button class="btn primary" data-m="new">New game</button><button class="btn" data-m="close">Look at the world</button></div>`).then((k) => {
       if (k === 'new') this.app.home();
     });
@@ -630,9 +645,10 @@ export class UI {
 
   async menu() {
     const fast = this.app.fast;
+    const o = this.app.online;
     const k = await openModal(`<div class="top"><h2>Hearth &amp; Banner</h2><button class="x" data-m="close" aria-label="Close">✕</button></div>
-      <div style="display:grid;gap:8px"><button class="btn go" data-m="close">Back to the game</button><button class="btn" data-m="how">How to play</button><button class="btn" data-m="fast">${fast ? 'Show every rival move' : 'Skip through rival turns'}</button><button class="btn" data-m="sound">${soundOn() ? 'Turn sound off' : 'Turn sound on'}</button><button class="btn" data-m="home">Save and leave</button></div>
-      <p class="muted small">The game is saved on this device after everything you do.</p>`);
+      <div style="display:grid;gap:8px"><button class="btn go" data-m="close">Back to the game</button><button class="btn" data-m="how">How to play</button><button class="btn" data-m="fast">${fast ? 'Show every rival move' : 'Skip through rival turns'}</button><button class="btn" data-m="sound">${soundOn() ? 'Turn sound off' : 'Turn sound on'}</button><button class="btn" data-m="home">${o ? 'Leave for now' : 'Save and leave'}</button>${o && !this.g.over ? '<button class="btn primary" data-m="quit">Give up your people</button>' : ''}</div>
+      <p class="muted small">${o ? `Table ${o.code}. Your chair is kept: come back under Play with friends.` : 'The game is saved on this device after everything you do.'}</p>`);
     if (k === 'how') await howTo();
     else if (k === 'sound') setSound(!soundOn());
     else if (k === 'fast') {
@@ -643,6 +659,12 @@ export class UI {
         // not remembered in a private window
       }
     } else if (k === 'home') this.app.home();
+    else if (k === 'quit') {
+      const sure = await openModal('<h2>Give up your people?</h2><p>The computer leads them from here. You cannot come back to this game.</p><div class="row"><button class="btn primary" data-m="yes">Give them up</button><button class="btn" data-m="close">Play on</button></div>');
+      if (sure !== 'yes') return;
+      await o.leave();
+      this.app.home();
+    }
   }
 
   escape() {
@@ -666,6 +688,7 @@ export class UI {
         text = e.b === me ? `The ${g.player(e.a).name} declared war on you!` : `${nm(e.a)} declared war on the ${g.player(e.b).name}`;
         color = '#e06a54';
       } else if (e.t === 'peace') text = `${nm(e.a)} and ${e.b === me ? 'you' : `the ${g.player(e.b).name}`} made peace`;
+      else if (e.t === 'handover') text = `${g.player(e.pid).by || nm(e.pid)} left; the computer leads the ${g.player(e.pid).name}`;
       else if (e.t === 'peace-refused') text = e.a === me ? `The ${g.player(e.b).name} refuse your peace` : '';
       else if (e.t === 'peace-offer') text = e.a === me ? `Your offer waits for the ${g.player(e.b).name}` : '';
       else if (e.t === 'capture') {

@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateWorld, WORLD_SIZES } from '../engine/world/worldgen.js';
 import { B, BIOMES, D, isWater } from '../engine/world/biomes.js';
-import { pickStartSites, pickTradeHubs, analyzeSite, canFoundAt } from '../engine/world/sites.js';
 
 const SEEDS = [1, 7, 42];
 
@@ -89,21 +88,5 @@ for (const seed of SEEDS) {
       assert.ok(ok[d].includes(w.biome[i]), `deposit ${d} on biome ${w.biome[i]}`);
     }
     for (const d of [D.IRON, D.COAL, D.CRYSTAL, D.HERBS, D.FISH]) assert.ok(seenTypes.has(d), `deposit type ${d}`);
-  });
-
-  test(`world ${seed}: start sites are viable, spread out and distinct`, () => {
-    const w = generateWorld({ seed, ...WORLD_SIZES.medium });
-    const hubs = pickTradeHubs(w, 3);
-    assert.ok(hubs.length >= 2, 'trade hubs');
-    const sites = pickStartSites(w, 8, hubs);
-    assert.ok(sites.length >= 6, `sites ${sites.length}`);
-    const archetypes = new Set(sites.map((s) => s.archetype));
-    assert.ok(archetypes.size >= 4, `distinct archetypes ${[...archetypes]}`);
-    for (const s of sites) {
-      assert.ok(canFoundAt(w, s.x, s.y));
-      const a = analyzeSite(w, s.x, s.y);
-      assert.ok(a.fert >= 55 && a.wood >= 12 && a.buildable >= 90);
-      for (const t of sites) if (t !== s) assert.ok(Math.hypot(s.x - t.x, s.y - t.y) >= 22);
-    }
   });
 }

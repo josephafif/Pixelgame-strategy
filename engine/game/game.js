@@ -9,7 +9,7 @@ import { Rng } from '../core/rng.js';
 import { makeMap, canHoldCity, D8 } from './map.js';
 import {
   T, TERRAIN, isWater, AGES, TECHS, TECH, TECH_BASE, techsNeeded, UNIT_CLASSES, UNIT_NAMES, unitCost, upgradeCost,
-  BUILDINGS, WONDERS, IMP, IMPROVEMENTS, RES, growthNeeded, borderRadius, rewardsFor, REWARDS, PEOPLES, DIFFICULTY,
+  BUILDINGS, WONDERS, IMP, IMPROVEMENTS, RES, growthNeeded, borderRadius, rewardsFor, PEOPLES, DIFFICULTY,
   SCORE, VETERAN_KILLS, VETERAN_HP, freeUnits, workers, upkeep, CITY_SPACING,
 } from './defs.js';
 import { townName, nameRng, CULTURES } from './names.js';
@@ -19,6 +19,12 @@ import { canAttack, preview, dist } from './combat.js';
 export const SAVE_VERSION = 1;
 
 export class GameError extends Error {}
+
+/** What a player may do on their turn, by name (saved, sent and replayed as [name, ...args]). */
+export const COMMANDS = [
+  'move', 'attack', 'pillage', 'found', 'disband', 'upgrade', 'buyUnit', 'buyBuilding', 'buyWonder', 'improve', 'research',
+  'chooseReward', 'declareWar', 'offerPeace', 'answerPeace', 'endTurn',
+];
 
 function fail(msg) {
   throw new GameError(msg);
@@ -76,6 +82,7 @@ export class Game {
       const p = {
         id: k + 1,
         name: spec.name || people.name,
+        by: spec.by || '', // the person who leads them, in online games
         people: spec.people % PEOPLES.length,
         culture: people.culture,
         color: spec.color || people.color,
@@ -559,6 +566,39 @@ export class Game {
 
   // -------------------------------------------------------------------------
   // Commands (for the current player). Each returns events.
+
+  /** Run a command by name for the current player; returns its events. */
+  run([name, ...args]) {
+    if (!COMMANDS.includes(name)) fail('No such command.');
+    if (args.some((a) => typeof a !== 'number' && typeof a !== 'string' && typeof a !== 'boolean')) fail('Bad command.');
+    if (this.over) fail('The game is over.');
+    return this[name](...args.slice(0, name === 'chooseReward' ? 2 : 3));
+  }
+
+  /** A person leaves the table: the computer plays their people from here. */
+  handOver(pid) {
+    const p = this.player(pid);
+    if (!p || p.ai) return [];
+    p.ai = true;
+    for (const c of this.citiesOf(p.id)) if (c.choice) this.chooseReward(c.id, this.aiReward(c, c.choice), true);
+    this.log(`The ${p.name} are now led by the computer.`, { pid: p.id, kind: 'leave' });
+    return [{ t: 'handover', pid: p.id }];
+  }
+
+  /** A short fingerprint of the whole state, to check that two copies agree. */
+  hash() {
+    let h = 2166136261;
+    const mix = (v) => {
+      h = Math.imul(h ^ (v | 0), 16777619);
+    };
+    mix(this.turn);
+    mix(this.current);
+    for (const p of this.players) [p.coins, p.techs.length, p.age, p.kills, p.alive ? 1 : 0].forEach(mix);
+    for (const c of this.cities) [c.id, c.owner, c.size, c.growth, c.buildings.length].forEach(mix);
+    for (const u of this.units) [u.id, u.owner, u.x, u.y, u.hp, u.age].forEach(mix);
+    for (let i = 0; i < this.owner.length; i++) if (this.owner[i]) mix(i * 16 + this.owner[i] + this.imp[i] * 7);
+    return h >>> 0;
+  }
 
   mine(unit) {
     if (!unit) fail('No such unit.');

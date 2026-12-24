@@ -4,12 +4,12 @@
 // blow would do, workers at their work, and the animations of moves,
 // battles and captures.
 
-import { PaintPool } from '../../client/render/paint-pool.js';
-import { buildTerrainOverview } from '../../client/render/overview.js';
-import { makeCanvas } from '../../client/render/pix.js';
-import { CHUNK } from '../../client/render/ground.js';
-import { workerSprite } from '../../client/render/people.js';
-import { CHUNK_CELLS } from '../../engine/civ/town.js';
+import { PaintPool } from '../../art/paint-pool.js';
+import { buildTerrainOverview } from '../../art/overview.js';
+import { makeCanvas } from '../../art/pix.js';
+import { CHUNK } from '../../art/ground.js';
+import { workerSprite } from '../../art/people.js';
+import { CHUNK_CELLS } from '../../art/cells.js';
 import { UNIT_CLASSES, IMP, NEUTRAL_COLOR, isWater } from '../../engine/game/defs.js';
 import { unitSprite } from './units.js';
 
@@ -29,7 +29,7 @@ export class View {
     this.ppt = 32;
     this.pics = new Map();
     this.ver = new Uint32Array(towns.chunksX * towns.chunksY);
-    this.pool = new PaintPool(game.world, (r) => this.onPic(r), { url: new URL('../../civ/render/paint-worker.js', import.meta.url) });
+    this.pool = new PaintPool(game.world, (r) => this.onPic(r), { url: new URL('../paint-worker.js', import.meta.url) });
     this.overview = buildTerrainOverview(game.world);
     this.labels = new Map();
     this.anims = [];

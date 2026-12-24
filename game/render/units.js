@@ -5,8 +5,8 @@
 // Every sprite faces right (the renderer mirrors it to face left) and has
 // its anchor (ax, ay) at the feet, bottom centre.
 
-import { Pix } from '../../client/render/pix.js';
-import { cozy, mix } from '../../client/render/color.js';
+import { Pix } from '../../art/pix.js';
+import { cozy, mix } from '../../art/color.js';
 
 const INK = '#2b1d26';
 const cache = new Map();

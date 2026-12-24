@@ -5,7 +5,7 @@
 // decoration of the game state, drawn on the half-tile cell grid that the
 // chunk painter reads.
 
-import { C, RD, CROP_KEYS, CHUNK_CELLS } from '../../engine/civ/town.js';
+import { C, RD, CROP_KEYS, CHUNK_CELLS } from '../../art/cells.js';
 import { B } from '../../engine/world/biomes.js';
 import { T, IMP, isWater } from '../../engine/game/defs.js';
 import { D8 } from '../../engine/game/map.js';

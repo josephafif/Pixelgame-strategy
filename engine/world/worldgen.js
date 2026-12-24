@@ -1,4 +1,4 @@
-// Strategic world generator for Realmwright.
+// The world generator.
 //
 // Pipeline: continental elevation → mountain ridges → sea level by land
 // fraction → drainage (priority flood) → lakes → flow accumulation → rivers →
@@ -6,10 +6,13 @@
 // The output is a plain object of typed arrays; the same seed and size always
 // yield the same world.
 
-import { Rng, hash3 } from '../core/rng.js';
+import { Rng, hash3, expNeg } from '../core/rng.js';
 import { fbm, ridged, gradNoise } from '../core/noise.js';
 import { MinHeap } from '../core/heap.js';
 import { B, BIOMES, F, D, isWater } from './biomes.js';
+
+// Straight distance from plain arithmetic (Math.hypot may round differently between browsers).
+const far = (dx, dy) => Math.sqrt(dx * dx + dy * dy);
 
 export const WORLD_SIZES = {
   test: { width: 160, height: 112 },
@@ -94,7 +97,7 @@ export function generateWorld({ seed = 1, width = 448, height = 304, landFractio
       for (const b of blobs) {
         const dx = x - b.x;
         const dy = y - b.y;
-        v += b.a * Math.exp(-(dx * dx + dy * dy) / (2 * b.r * b.r));
+        v += b.a * expNeg(-(dx * dx + dy * dy) / (2 * b.r * b.r));
       }
       const ex = Math.abs(x / W - 0.5) * 2;
       const ey = Math.abs(y / H - 0.5) * 2;
@@ -256,7 +259,7 @@ export function generateWorld({ seed = 1, width = 448, height = 304, landFractio
       const lat = y / (H - 1);
       const t = 0.06 + 0.92 * lat + fbm(x * 0.012, y * 0.012, s(8), 3) * 0.14 - Math.max(0, hgt[i]) * 0.3;
       temp[i] = t;
-      const m = 0.5 + 0.5 * fbm(x * 0.016, y * 0.016, s(9), 4) + 0.32 * Math.exp(-waterDist[i] / 9) - 0.15;
+      const m = 0.5 + 0.5 * fbm(x * 0.016, y * 0.016, s(9), 4) + 0.32 * expNeg(-waterDist[i] / 9) - 0.15;
       moist[i] = Math.min(1, Math.max(0, m));
     }
   }
@@ -277,7 +280,7 @@ export function generateWorld({ seed = 1, width = 448, height = 304, landFractio
     const i = y * W + x;
     if (isSeaArr[i] || lake[i]) continue;
     if (hgt[i] < 0.15 || waterDist[i] < 4) continue;
-    if (volcanoes.some((v) => Math.hypot(v.x - x, v.y - y) < minDim * 0.4)) continue;
+    if (volcanoes.some((v) => far(v.x - x, v.y - y) < minDim * 0.4)) continue;
     volcanoes.push({ x, y, r: rng.range(0.06, 0.09) * minDim });
   }
 
@@ -304,7 +307,7 @@ export function generateWorld({ seed = 1, width = 448, height = 304, landFractio
       let ash = false;
       for (const v of volcanoes) {
         const warp = gradNoise(x * 0.08, y * 0.08, s(10)) * 0.35;
-        if (Math.hypot(x - v.x, y - v.y) < v.r * (1 + warp)) ash = true;
+        if (far(x - v.x, y - v.y) < v.r * (1 + warp)) ash = true;
       }
       let b;
       if (h >= peakT) b = B.PEAK;

@@ -1,10 +1,10 @@
-// Static file serving for the client and the shared engine modules.
+// Static file serving for the game, its art and the engine.
 
 import { createReadStream, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
-import { precacheList } from './precache.js';
+import { precacheList, PUBLIC } from './precache.js';
 
-const TYPES = {
+export const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -17,9 +17,6 @@ const TYPES = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
-// Only these top-level folders are served; server code and tests are not.
-const PUBLIC = ['client', 'engine', 'civ', 'game'];
-
 export function makeStaticHandler(root) {
   const base = resolve(root);
   return (req, res) => {
@@ -31,16 +28,17 @@ export function makeStaticHandler(root) {
       res.end();
       return;
     }
-    if (url === '/' || url === '/index.html') {
-      // The client uses relative URLs, so it must be served from /client/.
+    const old = url.startsWith('/client/') && url !== '/client/sw.js';
+    if (url === '/' || url === '/index.html' || old) {
+      // The game uses relative URLs, so it must be served from /game/ (the first version lived in /client/).
       const q = (req.url || '').includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-      res.writeHead(302, { Location: `/client/${q}` });
+      res.writeHead(302, { Location: `/game/${q}` });
       res.end();
       return;
     }
     if (url.endsWith('/')) url += 'index.html';
     const rel = normalize(url).replace(/^([/\\])+/, '');
-    if (rel.replace(/\\/g, '/') === 'client/precache.json') {
+    if (rel.replace(/\\/g, '/') === 'game/precache.json') {
       // What the installed app keeps for offline play (the static build writes this file).
       const body = JSON.stringify(precacheList(base));
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
@@ -48,12 +46,13 @@ export function makeStaticHandler(root) {
       return;
     }
     const top = rel.split(/[/\\]/)[0];
-    if (!PUBLIC.includes(top)) {
+    const retired = url === '/client/sw.js';
+    if (!PUBLIC.includes(top) && !retired) {
       res.writeHead(404);
       res.end('not found');
       return;
     }
-    const file = join(base, rel);
+    const file = retired ? join(base, 'server', 'retired-sw.js') : join(base, rel);
     if (!file.startsWith(base)) {
       res.writeHead(403);
       res.end();

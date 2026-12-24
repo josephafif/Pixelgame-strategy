@@ -1,4 +1,6 @@
-# Visual asset audit: Pixelgame → Realmwright
+# Visual asset audit: Pixelgame → Hearth & Banner
+
+The art began in Realmwright, the first game in this repository, and lives on in `art/`.
 
 Reference repository: <https://github.com/josephafif/Pixelgame>, inspected at commit
 `f310fb8a607b9f93512f66869b6720fc486b9212` (2026-10-12). I used it **only as a visual
@@ -19,7 +21,7 @@ reference**. I copied no code, data, maps, systems or files into Realmwright.
   and these instructions forbid reusing Pixelgame's source code. Even without that rule,
   the missing license means reuse is not clearly allowed.
 - Therefore **I reused no Pixelgame asset**. Realmwright draws all of its art with its own
-  procedural pixel-art painters (`client/render/`), written from scratch. They aim for a
+  procedural pixel-art painters (`art/`), written from scratch. They aim for a
   compatible look, not identical output.
 - **Limitation:** The game evokes Pixelgame's look through matching pixel scale, palettes
   and drawing conventions. It contains none of Pixelgame's actual sprites. If the owner
@@ -45,7 +47,7 @@ taiga, desert, ash fields, coast, ocean and a village. I noted these visual trai
 - **General palette families:** greens (`#3f7f38`–`#6cc15c`), sand (`#d4b56e`–`#f0d9a0`),
   snow and ice (`#d6e2ee`–`#ffffff`, `#b8e0f4`), volcanic ash (`#3a3540`–`#5c5562`, ember
   orange), water blues. I studied these as colour families and re-picked colours for
-  Realmwright (`client/render/palette.js`). I did not copy any palette table.
+  Realmwright (`art/palette.js`). I did not copy any palette table.
 
 ## Things deliberately *not* taken
 
