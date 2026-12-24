@@ -1,6 +1,6 @@
 // Two browsers play the same online table against each other: set a table,
 // join by link, take turns, lose the connection, come back. Fails if the two
-// games ever differ. Usage: node tools/online-check.mjs [turns] [pictureDir]
+// games ever differ. Usage: node tools/online-check.mjs [turns] [pictureDir] [--at https://a.live.site]
 import { makeServer } from '../server/index.js';
 
 let chromium;
@@ -11,10 +11,12 @@ try {
 }
 const turns = Number(process.argv[2] || 4);
 const pics = process.argv[3];
-const server = makeServer();
-await new Promise((r) => server.listen(0, r));
-const base = `http://localhost:${server.address().port}`;
-const browser = await chromium.launch();
+const live = process.argv.includes('--at') ? process.argv[process.argv.indexOf('--at') + 1] : '';
+const server = live ? null : makeServer();
+if (server) await new Promise((r) => server.listen(0, r));
+const base = live || `http://localhost:${server.address().port}`;
+const proxy = live && process.env.HTTPS_PROXY;
+const browser = await chromium.launch(proxy ? { proxy: { server: proxy } } : {});
 let bad = 0;
 const open = async (name, path) => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
@@ -96,6 +98,6 @@ const [ha, hb] = [await hash(a), await hash(b)];
 console.log('Anna', ha.join(' '), '| Bo', hb.join(' '));
 if (ha[0] !== hb[0]) { bad++; console.log('the two games differ'); }
 await browser.close();
-server.close();
+server?.close();
 console.log(bad ? `${bad} problems` : 'the two games agree');
 process.exit(bad ? 1 : 0);
